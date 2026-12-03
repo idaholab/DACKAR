@@ -16,10 +16,12 @@ dependencies = [
   "stumpy",
   "textacy",
   "matplotlib",
-  # Pinned to 3.8.1: nltk 3.9+ renamed corpora (punkt->punkt_tab,
-  # averaged_perceptron_tagger->..._eng), which scripts/bootstrap_models.py
-  # downloads under the old names. 3.8.1 keeps the bootstrap and fixtures working.
-  "nltk==3.8.1",
+  # 3.10.4 fixes the open nltk security advisories (GHSA-x99w-6fgc-pmfw pickle
+  # RCE and others). nltk 3.9+ renamed corpora (punkt->punkt_tab,
+  # averaged_perceptron_tagger->..._eng); scripts/bootstrap_models.py downloads
+  # the new names plus wordnet_ic, which similarity/synsetUtils.py and
+  # SentenceSimilarity.py load directly.
+  "nltk==3.10.4",
   "beautifulsoup4",
   "networkx",
   "pysbd",
@@ -41,8 +43,7 @@ dependencies = [
   "pywsd>=1.3",
   "openpyxl",
   "quantulum3[classifier]",
-  "numpy==1.26; python_version < \"3.12\"",
-  "numpy; python_version >= \"3.12\"",
+  "numpy",
   "scikit-learn",
   "pyspellchecker",
   "python-dateutil",
@@ -58,9 +59,11 @@ dependencies = [
   "hypothesis>=6.0",
   "plotly",
   "xlrd",
-  # Torch: CPU builds routed via [tool.uv.sources]; Windows pinned for pytorch #166628
-  "torch==2.9.1 ; platform_system != 'Windows'",
-  "torch==2.8.0 ; platform_system == 'Windows'",
+  # Torch: CPU builds routed via [tool.uv.sources]. 2.13.0 fixes the open torch
+  # advisories (GHSA-63cw-57p8-fm3p checkpoint-load RCE, GHSA-rrmf-rvhw-rf47).
+  # The prior Windows pin at 2.8.0 (pytorch#166628, a torch/PyQt DLL conflict)
+  # is dropped: DACKAR has no PyQt dependency, so it never applied here.
+  "torch==2.13.0",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
