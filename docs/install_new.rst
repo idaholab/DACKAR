@@ -34,7 +34,7 @@ Install the Required Libraries with Python 3.11
 
   pip install "setuptools<82"
 
-  pip install spacy==3.5 stumpy textacy matplotlib nltk==3.10.4 coreferee beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] numpy==1.26 scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
+  pip install spacy==3.5 stumpy textacy matplotlib nltk==3.10.4 coreferee beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] numpy scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
 
 .. torch is also required: pip install torch==2.13.0 --extra-index-url https://download.pytorch.org/whl/cpu
 
