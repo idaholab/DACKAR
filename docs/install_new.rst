@@ -34,10 +34,9 @@ Install the Required Libraries with Python 3.11
 
   pip install "setuptools<82"
 
-  pip install spacy==3.5 stumpy textacy matplotlib nltk==3.8.1 coreferee beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] numpy==1.26 scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
+  pip install spacy==3.5 stumpy textacy matplotlib nltk==3.10.4 coreferee beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] numpy==1.26 scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
 
-.. torch is also required: pip install torch==2.9.1 --extra-index-url https://download.pytorch.org/whl/cpu on Linux,
-.. or pip install torch==2.8.0 on Windows; not needed on macOS.
+.. torch is also required: pip install torch==2.13.0 --extra-index-url https://download.pytorch.org/whl/cpu
 
 Install the Required Libraries with Python 3.12
 -----------------------------------------------
@@ -54,7 +53,7 @@ Install the Required Libraries with Python 3.12
 
   pip install "git+https://github.com/roy-ht/editdistance.git@v0.6.2"
 
-  pip install textacy spacy==3.8.11 stumpy nltk==3.8.1 matplotlib beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
+  pip install textacy spacy==3.8.11 stumpy nltk==3.10.4 matplotlib beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd==1.2.5 openpyxl quantulum3[classifier] scikit-learn pyspellchecker contextualSpellCheck pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
 
 .. contextualSpellCheck pins editdistance==0.6.2, whose PyPI sdist fails to build on Python 3.12;
 .. installing it from the tagged GitHub source above works around this.
@@ -69,10 +68,9 @@ Install the Required Libraries with Python 3.13
 
   conda activate dackar_libs
 
-  pip install torch spacy==3.8.11 stumpy matplotlib nltk==3.8.1 beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd openpyxl quantulum3[classifier] scikit-learn pyspellchecker  pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
+  pip install torch spacy==3.8.11 stumpy matplotlib nltk==3.10.4 beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd openpyxl quantulum3[classifier] scikit-learn pyspellchecker  pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
 
 .. library conflicts for spacy 3.8: textacy,  coreferee, contextualSpellCheck
-.. fix torch to 2.8.0 for windows
 
 
 Install the Required Libraries with Python 3.14
@@ -84,10 +82,9 @@ Install the Required Libraries with Python 3.14
 
   conda activate dackar_libs
 
-  pip install torch spacy==3.8.11 stumpy matplotlib nltk==3.8.1 beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd openpyxl quantulum3[classifier] scikit-learn pyspellchecker  pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
+  pip install torch spacy==3.8.11 stumpy matplotlib nltk==3.10.4 beautifulsoup4 networkx pysbd tomli numerizer autocorrect pywsd openpyxl quantulum3[classifier] scikit-learn pyspellchecker  pandas wordcloud jsonschema toml openai langchain langchain_openai langchain_community langchain-core ollama langchain-ollama cytoolz
 
 .. library conflicts for spacy 3.8: textacy,  coreferee, contextualSpellCheck
-.. fix torch to 2.8.0 for windows
 
 
 Install Additional Libraries
