@@ -1,7 +1,7 @@
 """Post-uv-sync model bootstrap.
 
 Handles the runtime artifacts that uv cannot lock:
-  - NLTK corpora (punkt, wordnet, averaged_perceptron_tagger, brown)
+  - NLTK corpora (punkt_tab, wordnet, wordnet_ic, averaged_perceptron_tagger_eng, brown)
   - wn Open English WordNet lexicon (oewn:2024) used by pywsd >=1.3
   - quantulum3 classifier retrain (`quantulum3-training -s`)
 
@@ -43,7 +43,13 @@ def install_nltk_corpora() -> None:
     """Download NLTK corpora used by dackar.similarity / dackar.text_processing."""
     import nltk
 
-    corpora = ["punkt", "wordnet", "averaged_perceptron_tagger", "brown"]
+    corpora = [
+        "punkt_tab",
+        "wordnet",
+        "wordnet_ic",
+        "averaged_perceptron_tagger_eng",
+        "brown",
+    ]
     for name in corpora:
         logger.info("nltk.download(%s)", name)
         nltk.download(name, quiet=True)
