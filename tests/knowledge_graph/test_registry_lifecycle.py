@@ -131,6 +131,6 @@ def _predefined_paths():
         "hazopSchema", "stpaSchema", "workOrderSchema", "outageSchema",
         "equipmentOperationSchema", "monitoringSystemSchema", "numericPerformanceSchema",
         "supplyChainSchema", "systemSimulationSchema", "temporalRelationSchema",
-        "regulatorySchema",
+        "regulatorySchema", "platformSchema",
     ]
     return {name: str(SCHEMA_DIR / f"{name}.toml") for name in curated}

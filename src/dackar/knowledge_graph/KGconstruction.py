@@ -97,6 +97,7 @@ class KG:
                 'systemSimulationSchema',
                 'temporalRelationSchema',
                 'regulatorySchema',
+                'platformSchema',
             ]
         }
 
