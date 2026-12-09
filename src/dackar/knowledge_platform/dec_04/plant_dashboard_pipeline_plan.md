@@ -424,7 +424,7 @@ src/dackar/knowledge_platform/
     ingest.py        parse, map, check, mint IDs, ingest report
     methods/         one module per method A1 to A15, thin wrappers over existing code
     runner.py        dependency check, run or skip, caching, run log
-    panels/          one module per panel, plus the page frame and shared CSS
+    panels/          one folder per panel (markup, script, data), plus the page frame and shared CSS
   profiles/default.yaml                general defaults (no plant content)
 ```
 
@@ -677,3 +677,30 @@ runner itself stays free of any notion of approval.
 **New test:** on the synthetic plant, the command stops at all seven points in order, builds the page
 once all are approved, skips ingest on a rerun, and stops at A3 again after a profile edit that changes
 what the filter keeps.
+
+## 19. One folder per panel (2026-12-09)
+
+A panel used to take edits in four places across two files: its needs in the page builder, its data in
+the builder's one long function, its section in the page template, and its script further down the
+same template. Section marks ("4", "6b") were written into the markup by hand. Now each panel is one
+folder under `panels/`:
+
+| File | Holds |
+|---|---|
+| `panel.py` | what findings it needs, its place on the page, its key in the page data, and the function that builds that data |
+| `panel.html` | its section, with `{{mark}}` where the section mark goes |
+| `panel.js` | its script, run in a block of its own |
+
+`panels/page.html` is the frame (styles, header, headline, shared script helpers). The page builder
+keeps only what is page-wide: the headline, coverage, page text, headline numbers and the method notes.
+Adding a panel is adding a folder.
+
+- **Section marks are numbered from the panels shown.** A panel can be a sub-section of another
+  (equipment IDs under equipment terms, "6b"), marked so only when it follows that panel directly.
+- **Needs are complete.** The fact-or-guess panel reads A12's counts as well as A6's but declared only
+  A6; it now declares both. The panel scripts no longer share variables, so dropping one panel can no
+  longer break another.
+- **Checked on both plants**, rendered in a headless browser against the pages from before the change:
+  the first plant's page is identical; the second plant's is identical apart from its section marks,
+  which were letters and are now numbers (0 to 6). The second plant's page data also loses an
+  equipment-ID table that nothing on its page showed.

@@ -1,7 +1,9 @@
 """Present (phase 5): build the plant dashboard from saved findings and the stores.
 
-Each panel names the methods whose findings it needs (``PANELS``). A panel whose findings are missing
-is dropped from the page, markup and script together, and listed as skipped on the coverage panel.
+The page is a frame (``panels/page.html``) plus one folder per panel (``panels/<name>/``, see
+``panels/__init__.py``). Each panel names the findings it needs; a panel whose findings are missing is
+left off the page and listed as skipped on the coverage panel. Section marks are numbered from the
+panels shown.
 The page data (``D``) is built only from findings files (counts, no text) plus sample texts fetched
 from Chroma by text hash at build time, with personnel ids masked. No notebook is run here.
 
@@ -14,25 +16,50 @@ Run:  python -m dackar.knowledge_platform.pipeline.present <run_dir> <profile.ya
 from __future__ import annotations
 
 import glob
+import importlib.util
 import json
 import os
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .profile import load_profile
 
-PAGE = Path(__file__).resolve().parents[1] / "panels" / "plant_page.html"
+PANEL_DIR = Path(__file__).resolve().parents[1] / "panels"
+PAGE = PANEL_DIR / "page.html"
 
-# panel -> methods whose findings it needs (rule §2f-4, applied to presentation)
-PANELS = {
-    "coverage": ["A1", "A3"], "practice": ["A1b"], "content": ["A1b"], "worked_example": ["A7"],
-    "equipment_history": ["A5:list_match"], "corroboration": ["A13"], "network": ["A14"],
-    "recurring": ["A9", "A10"], "monitored": ["A9", "A10"], "entities": ["A12"], "equipment_ids": ["A5:tag_shape"],
-    "fact_or_guess": ["A6"], "causes": ["A11"], "ask": ["A1"], "method": ["A1"],
-}
+
+@dataclass
+class Panel:
+    name: str
+    needs: List[str]
+    order: int
+    key: Optional[str]
+    data: Optional[Callable]
+    mark: Optional[str]
+    subof: Optional[str]
+    html: str
+    js: str
+
+
+def load_panels(root: Path = PANEL_DIR) -> Dict[str, Panel]:
+    """Every panel folder, in page order (``ORDER``)."""
+    out = []
+    for d in sorted(p for p in root.iterdir() if (p / "panel.py").exists()):
+        spec = importlib.util.spec_from_file_location(f"dackar_panel_{d.name}", d / "panel.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        js = d / "panel.js"
+        out.append(Panel(d.name, list(mod.NEEDS), int(mod.ORDER), getattr(mod, "KEY", None), getattr(mod, "data", None),
+                         getattr(mod, "MARK", None), getattr(mod, "SUBOF", None),
+                         (d / "panel.html").read_text(), js.read_text() if js.exists() else ""))
+    return {p.name: p for p in sorted(out, key=lambda p: p.order)}
+
+
+PANELS = load_panels()
 # Page wording a plant profile can override (``dashboard.text``); these defaults read for any plant.
 DEFAULT_TEXT = {
     "eyebrow": "DACKAR · plant records",
@@ -86,13 +113,8 @@ class TextSource:
         return mask(self._cache[h], maxlen or self.maxlen)
 
 
-def _samples(xs: List[Dict[str, Any]], text: TextSource, maxlen: int) -> List[Dict[str, str]]:
-    return [{"date": x["date"], "text": text(x["text_hash"], maxlen)} for x in xs]
-
-
 def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
-    """The page data object, from findings. Mirrors what build_esoms_dashboard.assemble() produced."""
-    dash = profile.get("dashboard") or {}
+    """The page data object, from findings: the page-wide parts here, each panel's part from its folder."""
     sites_names = profile.get("sites") or {}
     D: Dict[str, Any] = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                          "site_names": sites_names, "panels_skipped": []}
@@ -115,45 +137,13 @@ def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
     D["coverage"] = {"all": D.get("headline", {}).get("entries", (a1 or {}).get("records", 0)),
                      "distinct": D.get("headline", {}).get("distinct", 0),
                      "wo_texts": (a7 or {}).get("wo_texts", 0), "recurrence": (a3 or {}).get("kept", 0)}
-
-    if a7 and a7.get("worked_example"):
-        w = dict(a7["worked_example"])
-        w["samples"] = _samples(w["samples"], text, 200)
-        w["title"] = (profile.get("worked_example") or {}).get("title", "")
-        w.update(n_threads_event=a7["with_event"], n_event_first=a7["event_first"], n_precursor=a7["precursor_candidates"])
-        D["hookA"] = w
-
-    a9, a10, a11 = F.get("A9"), F.get("A10"), F.get("A11")
-    if a9:
-        D["hookB"] = _issue_lists(a9, a10, a11, a3, profile, sites, text)
-
-    a5, a6, a12 = F.get("A5"), F.get("A6"), F.get("A12")
-    if a12 and a6:
-        D["ner"] = {s: {**a12["by_site"][s], **a6["by_site"][s]} for s in sites if s in a12["by_site"]}
-        for s in D["ner"]:
-            D["ner"][s]["offenders"] = D["ner"][s]["offenders"][:12]
-            D["ner"][s]["pairs"] = D["ner"][s]["pairs"][:12]
-    if a5:
-        D["tags"] = {s: {"entries_with_tag": a5["units_with_id_by_site"].get(s, 0),
-                         "entries": a5["units_by_site"].get(s, 0), "list_entries": a5["list_units_by_site"].get(s, 0),
-                         "tags_recurring": a5["recurring_ids_by_site"].get(s, 0),
-                         "top": [{**r, "samples": _samples(r["samples"], text, 200)} for r in a5["top"].get(s, [])]}
-                     for s in sites}
-    if a11:
-        D["causal"] = {"sites": {s: {k: v for k, v in a11["by_site"][s].items()} for s in sites if s in a11["by_site"]},
-                       "scope": a11["scope"], "read": a11["read"]}
-    if a5 and a5.get("mode") == "list_match":
-        D["equipment_history"] = {
-            "records_linked": a5["records_linked"], "tags_linked": a5["tags_linked"],
-            "documents_linked": a5.get("documents_linked", {}), "scope": a5.get("scope", "problem"),
-            "recurring": {s: a5["recurring_ids_by_site"].get(s, 0) for s in sites},
-            "top": {s: [{**r, "samples": _samples(r["samples"], text, 200)} for r in a5["top"].get(s, [])] for s in sites},
-            "documents_by_tag": a5.get("documents_by_tag") or _documents_by_tag(F),
-            "note": ((profile.get("dashboard") or {}).get("notes") or {}).get("equipment_history", "")}
-    if F.get("A13"):
-        D["corroboration"] = F["A13"]
-    if F.get("A14"):
-        D["network"] = F["A14"]
+    # each panel's own data, for the panels whose findings exist
+    for p in PANELS.values():
+        if p.data is None or p.key in D or _missing(F, p):
+            continue
+        v = p.data(F, profile, sites, text)
+        if v is not None:
+            D[p.key] = v
     D["coverage_rows"] = _coverage_rows(D)
     D["text"] = _page_text(D, profile)
     D["chips"] = _chips(D)
@@ -176,14 +166,6 @@ def _coverage_rows(D: Dict[str, Any]) -> List[List[Any]]:
     if CV.get("recurrence"):
         rows.append(["Problems, equipment terms, causes", CV["recurrence"], "distinct entries that report a problem"])
     return rows
-
-
-def _documents_by_tag(F: Dict[str, Any]) -> Dict[str, Dict[str, int]]:
-    """Work orders and condition reports per listed tag, from A14's per-equipment counts."""
-    out = {}
-    for h in (F.get("A14") or {}).get("hubs", []):
-        out[h["tag"]] = {"work_order": h["records_own"]["work_order"], "condition_report": h["records_own"]["condition_report"]}
-    return out
 
 
 def _page_text(D: Dict[str, Any], profile) -> Dict[str, str]:
@@ -259,69 +241,6 @@ def _method_bullets(D: Dict[str, Any], F: Dict[str, Any], profile) -> List[str]:
     return b
 
 
-def _issue_lists(a9, a10, a11, a3, profile, sites, text) -> Dict[str, Any]:
-    """Top issues per site and kind, named from A10, with the reviewer's two decisions applied
-    (both made at the A10 review point, rule §2f-3, never by the model):
-    - **merge:** issues the reviewer gave the same name (``issue_names``) are pooled into one row;
-    - **exclude:** issues listed under ``issue_excluded: {<issue id>: <reason>}`` are left out, and
-      counted on the method panel by reason.
-    """
-    dash = profile.get("dashboard") or {}
-    names = {n["issue"]: n for n in (a10 or {}).get("names", [])}
-    causes = (a11 or {}).get("by_issue", {})
-    reviewed = profile.get("issue_names") or {}
-    excluded_cfg = profile.get("issue_excluded") or {}
-    def per_site(key, default, site):
-        v = dash.get(key, default)
-        return int(v.get(site, default) if isinstance(v, dict) else v)    # one number, or one per site
-
-    min_months = {"recurring problem": int(dash.get("recurring_min_months", 0)),
-                  "monitored condition": int(dash.get("monitored_min_months", 0))}
-    pool, excluded, hidden = {}, [], 0
-    for i in sorted((x for x in a9["issue_list"] if not x["generic"]), key=lambda x: -x["score"]):
-        if i["id"] in excluded_cfg:
-            excluded.append({"site": i["site"], "reason": excluded_cfg[i["id"]], "texts": i["texts"]})
-            continue
-        if i["months"] < min_months.get(i["kind"], 0):
-            hidden += 1                     # real, but under the page's minimum span; still in the graph
-            continue
-        if i["id"] in reviewed:
-            label, basis = reviewed[i["id"]], "human_confirmed"
-        else:
-            nm = names.get(i["id"]) or {}
-            label, basis = nm.get("name") or "", nm.get("basis") or ""
-        # merge only on a reviewed name: a person decided these are the same problem
-        key = (i["site"], i["kind"], label) if basis == "human_confirmed" else (i["site"], i["kind"], i["id"])
-        pool.setdefault(key, []).append((i, label, basis))
-    rows_by = {}
-    for (site, kind, _), parts in pool.items():
-        i0, label, basis = parts[0]
-        quarters: Dict[str, int] = {}
-        for i, _, _ in parts:
-            for q, v in i["quarters"].items():
-                quarters[q] = quarters.get(q, 0) + v
-        cz = sorted([c for i, _, _ in parts for c in causes.get(i["issue"], [])], key=lambda c: -c["n"])[:3]
-        rows_by.setdefault((site, kind), []).append({
-            "issue": "+".join(i["id"] for i, _, _ in parts), "site": site, "kind": kind,
-            "label": label or "Recurring entries", "name_basis": basis if label else "none",
-            "auto_label": False, "merged_from": len(parts),
-            "texts": sum(i["texts"] for i, _, _ in parts), "months": max(i["months"] for i, _, _ in parts),
-            "first": i0["first"], "last": i0["last"], "wo": sum(i["wo"] for i, _, _ in parts),
-            "score": max(i["score"] for i, _, _ in parts), "quarters": quarters, "causes": cz,
-            "samples": _samples(i0["samples"], text, 220)})
-    top = {}
-    for s in sites:
-        for kind, key, default in (("recurring problem", "recurring_per_site", 15),
-                                   ("monitored condition", "monitored_per_site", 6)):
-            top[f"{s}|{kind}"] = sorted(rows_by.get((s, kind), []), key=lambda r: -r["score"])[:per_site(key, default, s)]
-    stats = {s: {"entries": (a3 or {}).get("kept_by_site", {}).get(s, 0),
-                 "recurring": sum(1 for i in a9["issue_list"] if i["site"] == s and i["kind"] == "recurring problem"),
-                 "monitored": sum(1 for i in a9["issue_list"] if i["site"] == s and i["kind"] == "monitored condition")}
-             for s in sites}
-    return {"top": top, "stats": stats, "excluded": excluded, "hidden_short": hidden, "min_months": min_months,
-            "threshold": a9["threshold"], "min_gap": a9["min_gap_days"]}
-
-
 def _hashes(F: Dict[str, Any]) -> List[str]:
     out = [x["text_hash"] for x in (F.get("A7") or {}).get("worked_example", {}).get("samples", [])]
     out += [x["text_hash"] for i in (F.get("A9") or {}).get("issue_list", []) for x in i.get("samples", [])]
@@ -337,38 +256,57 @@ def _have(F: Dict[str, Any], need: str) -> bool:
     return not mode or (F[code].get("mode") or "tag_shape") == mode
 
 
-def _reorder(html: str, order: List[str]) -> str:
-    """Put the listed panels' sections first, in that order (scripts keep their order: they are
-    independent blocks). Unlisted panels follow in template order."""
-    blocks = {m.group(1): m.group(0) for m in re.finditer(r"<!--panel:(\w+)-->.*?<!--/panel:\1-->", html, flags=re.S)}
-    present_ = [p for p in order if p in blocks]
-    if not present_:
-        return html
-    first = min(html.index(blocks[p]) for p in blocks)
-    body = html
-    for p in blocks:
-        body = body.replace(blocks[p], "", 1)
-    rest = [p for p in blocks if p not in present_]
-    return body[:first] + "".join(blocks[p] for p in present_ + rest) + body[first:]
+def _missing(F: Dict[str, Any], p: Panel) -> List[str]:
+    return [m for m in p.needs if not _have(F, m)]
+
+
+def _order(names: List[str], profile) -> List[str]:
+    """The profile's ``dashboard.panel_order`` first, in its order; then the other panels, in page order."""
+    first = [p for p in ((profile.get("dashboard") or {}).get("panel_order") or []) if p in names]
+    return first + [p for p in names if p not in first]
+
+
+def _marks(shown: List[str]) -> Dict[str, str]:
+    """Section marks from the panels shown: the coverage panel is 0, the rest 1, 2, ...; a sub-section
+    (``SUBOF``) right after its parent gets the parent's mark and a letter ("6b")."""
+    out, n, prev = {}, 0, None
+    for name in shown:
+        p = PANELS[name]
+        if p.mark:
+            out[name] = p.mark
+        elif name == "coverage":
+            out[name] = "0"
+        elif p.subof and p.subof == prev and p.subof in out:
+            out[name] = out[p.subof] + "b"
+        else:
+            n += 1
+            out[name] = str(n)
+        prev = name
+    return out
 
 
 def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> str:
-    html = page.read_text()
-    skipped = []
-    for panel, needs in PANELS.items():
-        missing = [m for m in needs if not _have(F, m)]
-        if missing:
-            skipped.append({"panel": panel, "missing": missing})
-            html = re.sub(rf"<!--panel:{panel}-->.*?<!--/panel:{panel}-->", "", html, flags=re.S)
-            html = re.sub(rf"/\*panel:{panel}\*/.*?/\*/panel:{panel}\*/", "", html, flags=re.S)
+    skipped, shown = [], []
+    for name in _order(list(PANELS), profile):
+        p = PANELS[name]
+        miss = _missing(F, p) or ([] if p.key is None or p.key in D else ["(no data)"])
+        if miss:
+            skipped.append({"panel": name, "missing": miss})
+        else:
+            shown.append(name)
+    skipped.sort(key=lambda x: PANELS[x["panel"]].order)
     D["panels_skipped"] = skipped
+    marks = _marks(shown)
+    html = page.read_text()
+    sections = "\n".join(PANELS[n].html.replace("{{mark}}", marks[n]) for n in shown)
+    scripts = "\n".join("{\n" + PANELS[n].js + "}" for n in shown if PANELS[n].js)
     dash = profile.get("dashboard") or {}
-    if dash.get("panel_order"):
-        html = _reorder(html, dash["panel_order"])
     title = (D.get("text") or {}).get("h1") or dash.get("title", "Plant Record Readout")
-    html = html.replace("/*__TITLE__*/", re.sub(r":.*$", "", title).strip() or "Plant Record Readout")
     payload = json.dumps(D, default=str).replace("</", "<\\/")
-    return html.replace("/*__DATA__*/", payload)
+    # one pass over the frame's placeholders, so text inside a panel or the data is never read as one
+    fill = {"/*__TITLE__*/": re.sub(r":.*$", "", title).strip() or "Plant Record Readout",
+            "<!--__PANELS__-->": sections, "/*__SCRIPTS__*/": scripts, "/*__DATA__*/": payload}
+    return re.sub("|".join(re.escape(k) for k in fill), lambda m: fill[m.group(0)], html)
 
 
 def present(run_dir: str, profile_path: str, out_path: Optional[str] = None,

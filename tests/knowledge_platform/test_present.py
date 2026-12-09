@@ -2,7 +2,9 @@
 import json
 import re
 
-from dackar.knowledge_platform.pipeline.present import PANELS, _issue_lists, build_data, mask, render
+from dackar.knowledge_platform.panels.common import issue_lists as _issue_lists
+from dackar.knowledge_platform.pipeline import present
+from dackar.knowledge_platform.pipeline.present import PANELS, build_data, load_panels, mask, render
 from dackar.knowledge_platform.pipeline.profile import load_profile
 
 
@@ -50,15 +52,64 @@ def test_model_drafts_with_the_same_name_are_not_merged():
     assert [r["merged_from"] for r in rows] == [1, 1, 1]
 
 
-def test_panels_without_findings_are_dropped_markup_and_script():
-    F = {"A1": {"records": 1, "sites": {}}, "A3": {"kept": 1, "kept_by_site": {}}}
-    D = build_data(F, load_profile(), Text())
-    html = render(D, F, load_profile())
-    assert "<!--panel:coverage-->" in html and "/*panel:coverage*/" in html
-    for p in ("recurring", "causes", "equipment_ids"):
-        assert f"<!--panel:{p}-->" not in html and f"/*panel:{p}*/" not in html
+def _page(F, profile=None):
+    profile = profile or load_profile()
+    html = render(build_data(F, profile, Text()), F, profile)
     data = json.loads(re.search(r"const D = (\{.*?\});\n", html, re.S).group(1).replace("<\\/", "</"))
-    assert {p["panel"] for p in data["panels_skipped"]} == {p for p, need in PANELS.items() if set(need) - set(F)}
+    return html, data, re.findall(r'<span class="tag">([^<]*)</span><h2>([^<]*)</h2>', html)
+
+
+A1 = {"records": 10, "sites": {"A": {"years": {"2020": 10}}}, "distinct_text": 8}
+A3 = {"kept": 4, "kept_by_site": {"A": 4}}
+A6 = {"by_site": {"A": {"units": 4, "cause": 2, "cause_hedged": 1, "hedged": 1, "hedged_dackar": 1}}}
+A12 = {"by_site": {"A": {"entries": 4, "with_equipment": 3, "with_failure": 2, "offenders": [], "pairs": []}}}
+
+
+def test_panels_without_findings_are_left_off_and_listed():
+    F = {"A1": A1, "A3": A3}
+    html, data, sections = _page(F)
+    assert 'id="coverage"' in html and 'id="recurring"' not in html and 'id="catab"' not in html
+    assert {p["panel"] for p in data["panels_skipped"]} == {n for n, p in PANELS.items() if set(p.needs) - set(F)}
+    assert [m for m, _ in sections] == ["0", "1", "i"]          # coverage, the ask, how to read: numbered as shown
+
+
+def test_a_panel_needing_two_methods_waits_for_both():
+    _, data, _ = _page({"A1": A1, "A3": A3, "A6": A6})          # A6 without A12: no fact-or-guess panel
+    assert "fact_or_guess" in {p["panel"] for p in data["panels_skipped"]} and "ner" not in data
+    _, data, sections = _page({"A1": A1, "A3": A3, "A6": A6, "A12": A12})
+    assert [t for _, t in sections][1:3] == [PANELS["entities"].html.split("<h2>")[1].split("</h2>")[0],
+                                             PANELS["fact_or_guess"].html.split("<h2>")[1].split("</h2>")[0]]
+
+
+def test_sub_sections_and_profile_order():
+    F = {"A1": A1, "A3": A3, "A6": A6, "A12": A12,
+         "A5": {"mode": "tag_shape", "units_with_id_by_site": {}, "units_by_site": {}, "list_units_by_site": {},
+                "recurring_ids_by_site": {}, "top": {}}}
+    _, _, sections = _page(F)
+    assert [m for m, _ in sections] == ["0", "1", "1b", "2", "3", "i"]     # equipment IDs sit under entities
+    prof = load_profile()
+    prof["dashboard"] = {"panel_order": ["coverage", "entities", "fact_or_guess", "equipment_ids"]}
+    _, _, sections = _page(F, prof)
+    assert [m for m, _ in sections] == ["0", "1", "2", "3", "4", "i"]      # not right after its parent: its own number
+
+
+def test_a_panel_is_added_by_adding_a_folder(tmp_path, monkeypatch):
+    for n in ("coverage", "method"):
+        d = tmp_path / n
+        d.mkdir()
+        for f in ("panel.py", "panel.html", "panel.js"):
+            (d / f).write_text((present.PANEL_DIR / n / f).read_text())
+    new = tmp_path / "hello"
+    new.mkdir()
+    (new / "panel.py").write_text('NEEDS = ["A1"]\nORDER = 5\nKEY = "hello"\n\ndef data(F, profile, sites, text):\n'
+                                  '    return {"records": F["A1"]["records"]}\n')
+    (new / "panel.html").write_text('<section><div class="sec-h"><span class="tag">{{mark}}</span><h2>Hello</h2></div>'
+                                    '<div id="hello"></div></section>\n')
+    (new / "panel.js").write_text('$("hello").textContent = fmt(D.hello.records);\n')
+    monkeypatch.setattr(present, "PANELS", load_panels(tmp_path))
+    html, data, sections = _page({"A1": A1, "A3": A3})
+    assert sections == [("0", "What each section covers"), ("1", "Hello"), ("i", "How to read this page")]
+    assert data["hello"] == {"records": 10} and '$("hello").textContent' in html
 
 
 def test_mask_removes_personnel_ids_and_names():
