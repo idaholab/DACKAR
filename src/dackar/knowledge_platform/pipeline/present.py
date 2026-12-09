@@ -138,12 +138,19 @@ def _issue_lists(a9, a10, a11, a3, profile, sites, text) -> Dict[str, Any]:
     causes = (a11 or {}).get("by_issue", {})
     reviewed = profile.get("issue_names") or {}
     excluded_cfg = profile.get("issue_excluded") or {}
-    n_per = {"recurring problem": int(dash.get("recurring_per_site", 15)),
-             "monitored condition": int(dash.get("monitored_per_site", 6))}
-    pool, excluded = {}, []
+    def per_site(key, default, site):
+        v = dash.get(key, default)
+        return int(v.get(site, default) if isinstance(v, dict) else v)    # one number, or one per site
+
+    min_months = {"recurring problem": int(dash.get("recurring_min_months", 0)),
+                  "monitored condition": int(dash.get("monitored_min_months", 0))}
+    pool, excluded, hidden = {}, [], 0
     for i in sorted((x for x in a9["issue_list"] if not x["generic"]), key=lambda x: -x["score"]):
         if i["id"] in excluded_cfg:
             excluded.append({"site": i["site"], "reason": excluded_cfg[i["id"]], "texts": i["texts"]})
+            continue
+        if i["months"] < min_months.get(i["kind"], 0):
+            hidden += 1                     # real, but under the page's minimum span; still in the graph
             continue
         if i["id"] in reviewed:
             label, basis = reviewed[i["id"]], "human_confirmed"
@@ -171,13 +178,15 @@ def _issue_lists(a9, a10, a11, a3, profile, sites, text) -> Dict[str, Any]:
             "samples": _samples(i0["samples"], text, 220)})
     top = {}
     for s in sites:
-        for kind, n in n_per.items():
-            top[f"{s}|{kind}"] = sorted(rows_by.get((s, kind), []), key=lambda r: -r["score"])[:n]
+        for kind, key, default in (("recurring problem", "recurring_per_site", 15),
+                                   ("monitored condition", "monitored_per_site", 6)):
+            top[f"{s}|{kind}"] = sorted(rows_by.get((s, kind), []), key=lambda r: -r["score"])[:per_site(key, default, s)]
     stats = {s: {"entries": (a3 or {}).get("kept_by_site", {}).get(s, 0),
                  "recurring": sum(1 for i in a9["issue_list"] if i["site"] == s and i["kind"] == "recurring problem"),
                  "monitored": sum(1 for i in a9["issue_list"] if i["site"] == s and i["kind"] == "monitored condition")}
              for s in sites}
-    return {"top": top, "stats": stats, "excluded": excluded, "threshold": a9["threshold"], "min_gap": a9["min_gap_days"]}
+    return {"top": top, "stats": stats, "excluded": excluded, "hidden_short": hidden, "min_months": min_months,
+            "threshold": a9["threshold"], "min_gap": a9["min_gap_days"]}
 
 
 def _hashes(F: Dict[str, Any]) -> List[str]:

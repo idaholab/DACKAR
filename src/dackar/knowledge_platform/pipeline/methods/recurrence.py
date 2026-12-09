@@ -158,7 +158,14 @@ def _a10(ctx: Context) -> Dict[str, Any]:
     reviewed = ctx.profile.get("issue_names") or {}          # a person's edits, keyed by issue id
     top_n = int(ctx.profile.get_path("issue_naming.top_per_site_and_kind", 15))
     R = R[~R["probably_generic"]].sort_values("score", ascending=False)
+    # excluded issues are not drafted, so their slots go to the next issues; reviewed issues are
+    # always included (a reviewed name below the top-n still has to reach the graph and the page)
+    excluded = ctx.profile.get("issue_excluded") or {}
+    ids = ctx.data.get("issue_ids", {})
+    R = R[~R["issue"].map(lambda i: ids.get(i, i) in excluded)]
     chosen = pd.concat([g.head(top_n) for _, g in R.groupby(["site", "kind"])])
+    extra = R[R["issue"].map(lambda i: ids.get(i, i) in reviewed) & ~R["issue"].isin(chosen["issue"])]
+    chosen = pd.concat([chosen, extra])
     plan = []
     for r in chosen.itertuples():
         cid = ctx.data.get("issue_ids", {}).get(r.issue, r.issue)
@@ -197,6 +204,13 @@ def _a10(ctx: Context) -> Dict[str, Any]:
     if ctx.platform is not None:
         path = ctx.platform.save_artifact("review/A10_issue_names.json", review)
         base = ctx.data.get("issue_nodes") or {}
+        # excluded issues: the reviewer's decision goes on the node, and any earlier draft is cleared
+        # (an upsert only adds properties, so a stale name would otherwise stay with a new envelope)
+        excl = [{**base[c], "excluded": reason, "name": "", "name_basis": "human_confirmed"}
+                for c, reason in excluded.items() if c in base]
+        if excl:
+            ctx.platform.persist_many("issue_cluster", excl,
+                                      Envelope(A10_issue_names.producer, ctx.run_id, "human", "human_confirmed"))
         for basis in ("model_asserted", "human_confirmed"):
             full = [{**base[n["id"]], **n} for n in nodes if n["id"] in base and n["name_basis"] == basis]
             if full:                                   # A9's required fields plus the name

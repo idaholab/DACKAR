@@ -538,8 +538,10 @@ proprietary data. In neutral terms:
   numbers, method by method. Graph writes: provisional equipment and mentions (A5), issue clusters and
   membership (A9), work-order threads (A7), draft names (A10).
 - **Phase 5, page:** the dashboard is rebuilt from findings alone. It matches the hand-built page
-  section by section, except the issue lists, which show computed groups with model-drafted names
-  marked as drafts, awaiting review.
+  section by section, except the issue lists, which show computed groups with model-drafted names.
+- **Issue-name review (2026-12-09):** a person reviewed the drafted names from a review sheet that
+  proposed a decision per issue (keep, rename, merge, exclude). Every issue row on the page now carries
+  a reviewed name. Page settings added: list size per site, and a minimum span per list.
 
 **Lessons that shape the design:**
 - **Grouping on category columns changes results** (pandas returns combinations that never occur).
@@ -549,5 +551,11 @@ proprietary data. In neutral terms:
 - **Model-drafted names need a person.** Drafts were mostly good, but one came back in another
   language and some over-claimed. The method rejects non-English drafts, forbids judgments in the
   prompt, and keeps the reviewer in charge of merging and excluding issues.
+- **Freeing a slot on a page brings an unreviewed item onto it.** Excluding or merging issues lets the
+  next-ranked ones in. A10 drafts a few spares beyond the page's list, so each newcomer arrives with a
+  marked draft; the review is done when no row on the page is still a draft.
+- **An upsert never removes a property.** A node rewritten by one method keeps properties another method
+  set, so a decision that removes a value (an exclusion clearing a draft name) must write the removal
+  explicitly. A10 does this, and records the exclusion on the node with the reviewer's reason.
 - **Long runs need the machine awake** (`caffeinate -i`), and very long uptimes can fill swap; large
   steps run as separate processes.

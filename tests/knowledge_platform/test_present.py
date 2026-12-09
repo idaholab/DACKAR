@@ -63,3 +63,13 @@ def test_panels_without_findings_are_dropped_markup_and_script():
 
 def test_mask_removes_personnel_ids_and_names():
     assert mask("Done by A123456 and ABCD12. Verified by Jane Doe.") == "Done by [id] and [id]. Verified by [name]."
+
+
+def test_per_site_list_sizes_and_minimum_span():
+    prof = load_profile()
+    prof["dashboard"] = {"recurring_per_site": {"A": 1, "B": 2}, "recurring_min_months": 7}
+    a9 = {"issue_list": [dict(issue("1", score=3), months=8), dict(issue("2", score=2), months=8),
+                         dict(issue("3", score=1), months=5)], "threshold": 0.9, "min_gap_days": 7}
+    out = _issue_lists(a9, None, None, None, prof, ["A"], Text())
+    assert [r["issue"] for r in out["top"]["A|recurring problem"]] == ["p:issue:1"]     # size 1 at site A
+    assert out["hidden_short"] == 1                                                    # issue 3: 5 months
