@@ -1,0 +1,50 @@
+# Default plant profile: plant-neutral starting values that ship with DACKAR.
+# A plant's own profile (plants/<plant>/profile.yaml, local) overrides any key. Keys absent from
+# both mean "this method has nothing to work with" and the method is skipped, with the reason.
+#
+# The eSOMS profile (extracted from RCA/diagrams/esoms) is the worked example of a full profile.
+
+profile_version: "0.1"
+
+text:
+  min_chars: 20
+  match_case: upper
+
+patterns:
+  date:   {pattern: '\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}-\d{1,2}-\d{4}\b'}
+  time:   {pattern: '\b\d{1,2}:\d{2}(?::\d{2})?\b'}
+  person: {pattern: '\b[A-Z]\d{6}\b|\b[A-Z]{4}\d{2}\b'}
+  # General problem words. Plants refine these (and add negation, title and template rules) after
+  # the first review point.
+  problem: {pattern: '\b(?:TRIP(?:PED|S)?|SCRAM(?:MED)?|FAIL(?:ED|URE|URES|S)?|BROKEN|DEGRADED|LEAK(?:S|ING|AGE)?|VIBRATIONS?|NOIS(?:E|Y)|SMOKE|ERRATIC|STUCK|ABNORMAL|UNEXPECTED|(?:WOULD|WILL|DID)\s+NOT|UNABLE|CRACK(?:ED|S)?|DAMAGED?)\b'}
+
+problem_filter:
+  blank_before_matching: []
+  keep: "problem"
+  flags: {problem: problem}
+  blank_flags: [problem]
+
+ner:
+  lowercase: true                   # the OPM ruler misses words in capitals
+  equipment_label_prefixes: ["ast_", "comp_"]
+  failure_labels: [deg_mech, fail_type_n, fail_type_v]
+  drop_equipment: [cap, alarm, line]
+  drop_failure: []
+  canon: {leakage: leak, fail: failure}
+  schedule_words: '^(?:upcoming|anticipat\w*|forthcoming|impending|expected|foreseen)$'
+  extra_hedges: '\b(?:suspect\w*|appears?\s+to|appeared\s+to|believed?|possibly|probably|may\s+(?:be|have|cause|result|indicate|need)|might|could\s+(?:be|have))\b'
+  cause: '\b(?:due\s+to|caused\s+by|cause[sd]?\s+(?:of|was|is|by)|because|result(?:ed|ing)?\s+(?:of|from)|as\s+a\s+result|attributed\s+to)\b'
+
+equipment_ids:
+  shapes: ['([A-Z]{1,3})-\d{1,5}[A-Z]{0,2}', '\d[A-Z]{1,2}-\d{1,3}[A-Z]?', '\d{2}[A-Z]-[A-Z]{2}']
+  not_tag_prefixes: [U]
+  xref_token: '(?:WO|WR|AR|MN)-?\d+'
+  max_ids_per_entry: 3
+  min_months: 6
+  min_entries: 3
+
+cooccurrence: {min_pair: 15, min_months: 6, min_lift: 1.5}
+
+embeddings:
+  model: nomic-embed-text           # one model per Chroma collection (checked when it is opened)
+  scope: problem                    # problem: problem entries only; all: every distinct text

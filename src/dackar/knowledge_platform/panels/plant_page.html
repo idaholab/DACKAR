@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>/*__TITLE__*/</title>
+<style>
+:root{--bg:#eef1f5;--panel:#fff;--ink:#18212f;--muted:#5b6675;--faint:#8a94a3;--line:#e2e7ee;--track:#eef1f6;
+  --accent:#1f5a94;--accent2:#2b7cc9;--good:#2f855a;--warn:#b7791f;--alert:#c0532b;--s0:#2b7cc9;--s1:#c58a2d;
+  --mon:#2f9e8f;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#12161d;--panel:#1b212b;--ink:#e6ebf2;
+  --muted:#a3adbb;--faint:#7d8796;--line:#2b3340;--track:#252c37}}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}
+.wrap{max-width:1120px;margin:0 auto;padding:28px 16px 64px}
+header{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:22px}
+.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:700}
+h1{font-size:27px;margin:6px 0 4px} .sub{color:var(--muted);max-width:780px}
+.headline{background:#18212f;color:#fff;border-radius:12px;padding:22px 24px;margin-bottom:26px}
+.headline .lead{font-size:19px;font-weight:600;line-height:1.35;max-width:860px} .headline b{color:#9fd0ff}
+.headline .note{color:#aeb8c6;font-size:13px;margin-top:8px;max-width:860px}
+.chips{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+.chip{background:#22303f;border:1px solid #2f4152;border-radius:9px;padding:10px 14px;min-width:110px}
+.chip .n{font:700 22px var(--mono);color:#fff;line-height:1} .chip .k{font-size:11px;color:#9aa7b6;margin-top:5px;text-transform:uppercase;letter-spacing:.06em}
+section{margin-bottom:26px} .sec-h{display:flex;align-items:baseline;gap:12px;margin-bottom:10px;flex-wrap:wrap}
+.sec-h h2{font-size:18px;margin:0} .tag{font:700 11px var(--mono);color:var(--accent);background:#e8f1fb;border:1px solid #d3e4f7;border-radius:5px;padding:2px 7px}
+.desc{color:var(--muted);font-size:13px;width:100%}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px} @media(max-width:820px){.grid2{grid-template-columns:1fr}}
+table{border-collapse:collapse;width:100%;font-size:13px} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600} td.num,th.num{text-align:right;font-family:var(--mono)}
+.hint{font-size:12px;color:var(--faint);margin-top:8px} .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.issue{border-top:1px solid var(--line);padding:10px 0} .issue:first-child{border-top:0}
+.issue .top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.issue .nm{font-weight:700} .issue .meta{font:12px var(--mono);color:var(--muted)}
+.issue details{margin-top:4px} .issue summary{cursor:pointer;font-size:12px;color:var(--accent)}
+.sample{font-size:12px;color:var(--muted);margin:4px 0 0 10px} .sample b{font-family:var(--mono);color:var(--faint);font-weight:400}
+.strip{display:flex;gap:1px;height:16px;margin-top:6px;align-items:flex-end}
+.strip span{flex:1;background:var(--track);border-radius:1px}
+.auto{color:var(--warn);font-size:11px;margin-left:6px}
+.tabs{display:flex;gap:8px;margin-bottom:12px} .tabs button{font:600 13px var(--sans);border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}
+.tabs button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.bar{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px} .bar .l{width:170px;color:var(--muted)} .bar .t{flex:1;height:14px;background:var(--track);border-radius:4px;overflow:hidden;display:flex}
+.bar .v{width:70px;text-align:right;font-family:var(--mono)}
+footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);color:var(--faint);font-size:12px}
+</style></head><body><div class="wrap">
+<header><div class="eyebrow">DACKAR · eSOMS operator logs</div>
+<h1>Operator Log Readout: What the Logs Already Show</h1>
+<div class="sub">An analysis of the operator shift logs alone: how each plant logs, how the logs connect to work orders,
+problems that keep coming back, and one worked example of an issue the logs flagged for years.
+<b>This is not a root-cause analysis</b>: it shows what the record says, for engineers to review.</div></header>
+
+<div class="headline"><div class="lead" id="lead"></div>
+<div class="note" id="leadnote"></div><div class="chips" id="chips"></div></div>
+
+<!--panel:coverage--><section id="coverage"><div class="sec-h"><span class="tag">0</span><h2>What each section covers</h2>
+<div class="desc">How much of the log each part of this page actually reads.</div></div>
+<div class="panel"><div id="cov"></div><div class="hint" id="covnote"></div></div></section><!--/panel:coverage-->
+
+<!--panel:practice--><section><div class="sec-h"><span class="tag">1</span><h2>Two plants, two ways of logging</h2>
+<div class="desc">How each crew writes its log. These are differences in logging practice, not in plant performance.</div></div>
+<div class="grid2"><div class="panel"><table id="practice"></table></div>
+<div class="panel"><div class="legend" id="ylegend"></div><div id="years"></div>
+<div class="hint">Log entries per year (2016 and 2024 are partial years).</div></div></div></section><!--/panel:practice-->
+
+<!--panel:content--><section><div class="sec-h"><span class="tag">2</span><h2>The logs are already linked to the work-order system</h2>
+<div class="desc">Entries that cite a work order, and what the entries mention. Event words are keyword counts.</div></div>
+<div class="grid2"><div class="panel"><table id="content"></table></div>
+<div class="panel"><div class="legend" id="tlegend"></div><div id="wotrend"></div>
+<div class="hint">Work-order citations per 1,000 log entries, by year.</div></div></div></section><!--/panel:content-->
+
+<!--panel:worked_example--><section><div class="sec-h"><span class="tag">3</span><h2>Worked example: an alert the logs flagged for years</h2>
+<div class="desc" id="hadesc"></div></div>
+<div class="panel"><div class="legend"><span><i style="background:var(--alert)"></i>alert / failure entries</span>
+<span><i style="background:var(--warn)"></i>unplanned limiting condition entered</span>
+<span><i style="background:var(--good)"></i>repair / out-of-service work</span></div>
+<svg id="hachart" width="100%" height="190" role="img" aria-label="Alert entries per quarter"></svg>
+<div id="hasamples"></div><div class="hint" id="hanote"></div></div></section><!--/panel:worked_example-->
+
+<!--panel:recurring--><section><div class="sec-h"><span class="tag">4</span><h2>Problems that keep coming back</h2>
+<div class="desc" id="hbdesc"></div></div>
+<div class="tabs" id="tabsR"></div><div class="panel" id="recurring"></div></section><!--/panel:recurring-->
+
+<!--panel:monitored--><section><div class="sec-h"><span class="tag">5</span><h2>Conditions under long-term watch</h2>
+<div class="desc">Known conditions logged on a schedule, often under an Adverse Condition Monitoring Plan.</div></div>
+<div class="tabs" id="tabsM"></div><div class="panel" id="monitored"></div></section><!--/panel:monitored-->
+
+<!--panel:entities--><section><div class="sec-h"><span class="tag">6</span><h2>Which equipment the problem entries name, and with what failure</h2>
+<div class="desc" id="nerdesc"></div></div>
+<div class="grid2" id="ner"></div></section><!--/panel:entities-->
+
+<!--panel:equipment_ids--><section><div class="sec-h"><span class="tag">6b</span><h2>Specific equipment that keeps coming back</h2>
+<div class="desc" id="tagdesc"></div></div>
+<div class="tabs" id="tabsT"></div><div class="panel"><div id="tagtab"></div><div class="hint" id="tagnote"></div></div></section><!--/panel:equipment_ids-->
+
+<!--panel:fact_or_guess--><section><div class="sec-h"><span class="tag">7</span><h2>Fact or guess: how causes are written</h2>
+<div class="desc" id="fcdesc"></div></div>
+<div class="panel"><div id="fc"></div><div class="hint" id="fcnote"></div></div></section><!--/panel:fact_or_guess-->
+
+<!--panel:causes--><section><div class="sec-h"><span class="tag">7b</span><h2>The causes operators write down</h2>
+<div class="desc" id="cadesc"></div></div>
+<div class="tabs" id="tabsC"></div><div class="panel"><div id="catab"></div><div class="hint" id="canote"></div></div></section><!--/panel:causes-->
+
+<!--panel:ask--><section><div class="sec-h"><span class="tag">8</span><h2>What the work-order records would add</h2></div>
+<div class="panel" id="ask"></div></section><!--/panel:ask-->
+
+<!--panel:method--><section><div class="sec-h"><span class="tag">i</span><h2>How to read this page</h2></div>
+<div class="panel" id="method"></div></section><!--/panel:method-->
+<footer id="foot"></footer></div>
+<script>
+const D = /*__DATA__*/;
+const $ = id => document.getElementById(id);
+const fmt = n => (n == null ? "–" : Number(n).toLocaleString("en-US"));
+const pct = n => (n == null ? "–" : (Math.round(n * 10) / 10).toFixed(1) + "%");
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const SITES = D.sites, SN = s => D.site_names[s] || s;
+const SC = ["var(--s0)", "var(--s1)"];
+const H = D.headline, A = D.hookA, B = D.hookB;
+
+$("lead").innerHTML = `<b>${fmt(H.entries)}</b> operator log entries from <b>${H.sites}</b> plants (${H.year_first}–${H.year_last}) cite
+  <b>${fmt(H.work_orders)}</b> distinct work orders. Read together, they show problems that keep coming back,
+  and conditions watched for years.`;
+const CV = D.coverage;
+$("leadnote").innerHTML = `Only ${fmt(H.distinct)} entries (${Math.round(100*H.distinct/H.entries)}%) are distinct text; the rest are repeated
+  lines such as entries rolled forward from shift to shift. The problem lists (sections 4 and 5) look at the
+  ${fmt(CV.recurrence)} distinct entries that report a problem: see <a href="#coverage" style="color:#9fd0ff">what each section covers</a>.`;
+[[fmt(H.entries), "log entries"], [fmt(H.distinct), "distinct entries"], [fmt(H.work_orders), "work orders cited"],
+ [fmt(SITES.reduce((a, s) => a + B.stats[s].recurring, 0)), "recurring problems"],
+ [fmt(SITES.reduce((a, s) => a + B.stats[s].monitored, 0)), "monitored conditions"]]
+ .forEach(([n, k]) => $("chips").insertAdjacentHTML("beforeend", `<div class="chip"><div class="n">${n}</div><div class="k">${k}</div></div>`));
+
+/*panel:coverage*/
+// ---- 0. coverage
+[["Sections 1 and 2: counts, logging practice, work-order citations", CV.all, "every log entry"],
+ ["Section 3: work-order threads (worked example)", CV.wo_texts, "distinct entries that cite a work order"],
+ ["Sections 4 to 7: problems, equipment, causes", CV.recurrence, "distinct entries that report a problem"]]
+ .forEach(([l, n, what]) => $("cov").insertAdjacentHTML("beforeend",
+   `<div class="bar"><span class="l" style="width:330px">${l}</span><span class="t"><span style="width:${Math.max(0.6, 100*n/CV.all)}%;background:var(--accent2)"></span></span>
+    <span class="v" style="width:220px">${fmt(n)} ${what} (${(100*n/CV.all).toFixed(1)}%)</span></div>`));
+if ((D.panels_skipped || []).length) $("cov").insertAdjacentHTML("beforeend", `<div class="hint">Not shown, because the analysis they need did not run:
+  ${D.panels_skipped.map(p => `${esc(p.panel.replace(/_/g, " "))} (needs ${p.missing.join(", ")})`).join("; ")}.</div>`);
+$("covnote").innerHTML = `The problem lists read ${(100*CV.recurrence/CV.all).toFixed(1)}% of all entries on purpose: the rest are routine status lines
+  (Tech Spec / LCO records, equipment placed in or out of service, completed tests, shift turnover) or exact repeats of the same line.
+  An entry is read for recurrence only if it contains a problem word (trip, failed, leak, vibration, alert, erratic, unexpected, would not, ...).`;
+/*/panel:coverage*/
+
+/*panel:practice*/
+// ---- 1. practice
+const PR = [["log entries", "Log entries", fmt], ["distinct entries", "Distinct entries", fmt], ["% distinct", "Share distinct", pct],
+  ["median entry length (chars)", "Median entry length (characters)", fmt], ["entry types used", "Entry types used", fmt],
+  ["operator positions", "Operator positions", fmt], ["% rolled forward", "Rolled forward from the previous shift", pct],
+  ["% standing orders", "Standing orders", pct], ["% automatic entries", "Automatic entries", pct]];
+$("practice").innerHTML = `<tr><th></th>${SITES.map(s => `<th class="num">${SN(s)}</th>`).join("")}</tr>` +
+  PR.map(([k, l, f]) => `<tr><td>${l}</td>${SITES.map(s => `<td class="num">${f(D.practice[s][k])}</td>`).join("")}</tr>`).join("");
+SITES.forEach((s, i) => $("ylegend").insertAdjacentHTML("beforeend", `<span><i style="background:${SC[i]}"></i>${SN(s)}</span>`));
+$("tlegend").innerHTML = $("ylegend").innerHTML;
+const ymax = Math.max(...Object.values(D.years).flatMap(o => Object.values(o)));
+Object.entries(D.years).forEach(([y, o]) => {
+  $("years").insertAdjacentHTML("beforeend", `<div class="bar"><span class="l">${y}</span><span class="t">${SITES.map((s, i) =>
+    `<span style="width:${50*o[s]/ymax}%;background:${SC[i]}" title="${SN(s)}: ${fmt(o[s])}"></span>`).join("")}</span><span class="v">${fmt(SITES.reduce((a,s)=>a+o[s],0))}</span></div>`);
+});
+/*/panel:practice*/
+
+/*panel:content*/
+// ---- 2. content
+const CT = [["% cite a work order", "Entries citing a work order", pct], ["distinct work orders cited", "Distinct work orders cited", fmt],
+  ["% cite a work request or action request", "Citing a work request or action request", pct],
+  ["% by tag or word", "Entries naming equipment", pct], ["% trip / scram / runback", "Trip / scram / runback", pct],
+  ["% failure / degraded", "Failure / degraded", pct], ["% leak", "Leak", pct],
+  ["  of 'trip / scram / runback': % citing a work order", "…of trip entries, citing a work order", pct]];
+$("content").innerHTML = `<tr><th></th>${SITES.map(s => `<th class="num">${SN(s)}</th>`).join("")}</tr>` +
+  CT.map(([k, l, f]) => `<tr><td>${l}</td>${SITES.map(s => `<td class="num">${f(D.content[s][k])}</td>`).join("")}</tr>`).join("");
+const wkey = "work-order citations per 1,000";
+const wmax = Math.max(...Object.values(D.trend).flatMap(o => SITES.map(s => o[wkey + "|" + s] || 0)));
+Object.entries(D.trend).forEach(([y, o]) => {
+  $("wotrend").insertAdjacentHTML("beforeend", `<div class="bar"><span class="l">${y}</span><span class="t" style="flex-direction:column;height:16px">${SITES.map((s, i) =>
+    `<span style="height:8px;width:${100*(o[wkey+"|"+s]||0)/wmax}%;background:${SC[i]}" title="${SN(s)}: ${(o[wkey+"|"+s]||0).toFixed(0)}"></span>`).join("")}</span>
+    <span class="v">${SITES.map(s => (o[wkey+"|"+s]||0).toFixed(0)).join(" / ")}</span></div>`);
+});
+/*/panel:content*/
+
+/*panel:worked_example*/
+// ---- 3. hook A
+$("hadesc").innerHTML = `${SN(A.site)}, work order ${esc(A.wo)}: ${esc(A.title || "one piece of equipment")}. <b>${fmt(A.n_entries)}</b> distinct
+  log entries cite this one work order from ${A.first} to ${A.last} (${fmt(A.days)} days), including <b>${fmt(A.n_alert)}</b> alert or failure
+  entries and <b>${fmt(A.n_lco)}</b> unplanned limiting conditions.`;
+(function () {
+  const svg = $("hachart"), W = svg.clientWidth || 1000, Hh = 190, pad = 28, qs = A.quarters;
+  const m = Math.max(1, ...qs.map(q => q.alert + q.lco + q.repair)), bw = (W - 2 * pad) / qs.length;
+  let s = "";
+  qs.forEach((q, i) => {
+    let y = Hh - pad; const x = pad + i * bw + 2, w = Math.max(2, bw - 4);
+    [["alert", "var(--alert)"], ["lco", "var(--warn)"], ["repair", "var(--good)"]].forEach(([k, c]) => {
+      const h = (Hh - 2 * pad) * q[k] / m; if (h > 0) { y -= h; s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"><title>${q.q}: ${q[k]} ${k}</title></rect>`; }
+    });
+    if (i % 2 === 0) s += `<text x="${x + w / 2}" y="${Hh - 8}" font-size="10" text-anchor="middle" fill="currentColor" opacity=".6">${q.q.replace("Q", " Q")}</text>`;
+  });
+  svg.innerHTML = s;
+})();
+$("hasamples").innerHTML = `<details><summary>Sample entries (${A.samples.length})</summary>${A.samples.map(x =>
+  `<div class="sample"><b>${x.date}</b> ${esc(x.text)}</div>`).join("")}</details>`;
+$("hanote").innerHTML = `Found by grouping entries that cite the same work order (${fmt(A.n_threads_event)} work-order threads contain a trip
+  or failure entry; ${fmt(A.n_event_first)} of them start with the event, and ${fmt(A.n_precursor)} have earlier, non-routine entries).
+  The logs show <i>that</i> the meter kept alerting; the work-order record would show <i>what</i> was found and whether the repair held.`;
+/*/panel:worked_example*/
+
+/*panel:recurring*/
+// ---- 4/5. hook B
+$("hbdesc").innerHTML = `Entries that mean the same thing (by meaning, not exact words), logged at least ${B.min_gap} days apart, grouped into issues.
+  Ranked by how many separate months the issue appears in, weighted by problem content. Each strip shows occurrences per quarter.`;
+const QALL = (() => { const out = []; for (let y = D.headline.year_first; y <= D.headline.year_last; y++) for (const m of ["01","04","07","10"]) out.push(`${y}-${m}`); return out; })();
+function render(kind, host, tabs) {
+  let cur = SITES[SITES.length - 1];
+  const draw = () => {
+    tabs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.s === cur));
+    const list = B.top[cur + "|" + kind] || [];
+    host.innerHTML = list.length ? list.map(i => {
+      const qmax = Math.max(1, ...Object.values(i.quarters));
+      const strip = QALL.map(q => { const v = i.quarters[q] || 0;
+        return `<span style="height:${v ? 30 + 70 * v / qmax : 6}%;background:${v ? (kind === "recurring problem" ? "var(--accent2)" : "var(--mon)") : "var(--track)"}" title="${q}: ${v}"></span>`; }).join("");
+      return `<div class="issue"><div class="top"><span class="nm">${esc(i.label)}${i.name_basis === "model_asserted" ? '<span class="auto" title="Name drafted by a local language model from this issue\'s entries; not yet reviewed">draft name</span>' : ""}${i.name_basis === "none" ? '<span class="auto">unnamed</span>' : ""}${i.auto_label ? '<span class="auto">(label from equipment words)</span>' : ""}${i.merged_from > 1 ? `<span class="auto">(${i.merged_from} groups merged)</span>` : ""}</span>
+        <span class="meta">${fmt(i.texts)} entries · ${i.months} months · ${i.first}–${i.last} · ${fmt(i.wo)} cite a work order</span></div>
+        <div class="strip">${strip}</div>
+        ${i.causes && i.causes.length ? `<div class="sample" style="margin-left:0"><b>stated causes</b> ${i.causes.map(c =>
+          `${esc(c.component)}: ${esc(c.cause)}, leading to ${esc(c.outcome)} (${c.n}${c.n_conj ? `, ${c.n_conj} hedged` : ""})`).join(" · ")}</div>` : ""}
+        <details><summary>Sample entries</summary>${i.samples.map(x => `<div class="sample"><b>${x.date}</b> ${esc(x.text)}</div>`).join("")}</details></div>`;
+    }).join("") : `<div class="hint">No ${kind}s at this site.</div>`;
+  };
+  tabs.innerHTML = SITES.map(s => `<button data-s="${s}">${SN(s)} · ${fmt(B.stats[s][kind === "recurring problem" ? "recurring" : "monitored"])}</button>`).join("");
+  tabs.addEventListener("click", e => { if (e.target.dataset.s) { cur = e.target.dataset.s; draw(); } });
+  draw();
+}
+render("recurring problem", $("recurring"), $("tabsR"));
+render("monitored condition", $("monitored"), $("tabsM"));
+/*/panel:recurring*/
+
+/*panel:entities*/
+// ---- 6. equipment and failure terms (DACKAR NER)
+const N = D.ner;
+$("nerdesc").innerHTML = `DACKAR's entity recognition read the ${fmt(CV.recurrence)} problem entries and tagged equipment types (pump, fan, seal, breaker, ...)
+  and failure terms (leak, trip, vibration, failure, ...). Left: equipment named most often, with the failure terms seen in the same entries.
+  Right: equipment and failure pairs that appear together more often than chance, over at least 6 separate months.`;
+$("ner").innerHTML = SITES.map((s, i) => {
+  const v = N[s], omax = Math.max(1, ...v.offenders.map(o => o.entries));
+  const off = v.offenders.map(o => `<div class="bar"><span class="l" style="width:130px">${esc(o.equipment)}</span>
+      <span class="t"><span style="width:${100*o.entries/omax}%;background:${SC[i]}"></span></span>
+      <span class="v" style="width:60px">${fmt(o.entries)}</span>
+      <span style="width:150px;color:var(--faint);font-size:11px">${o.failures.map(f => esc(f.term)).join(", ")}</span></div>`).join("");
+  const pr = `<table><tr><th>Equipment</th><th>Failure</th><th class="num">Entries</th><th class="num">Months</th><th class="num">× chance</th></tr>` +
+    v.pairs.map(p => `<tr><td>${esc(p.equipment)}</td><td>${esc(p.failure)}</td><td class="num">${fmt(p.n)}</td><td class="num">${p.months}</td><td class="num">${p.lift.toFixed(1)}</td></tr>`).join("") + `</table>`;
+  return `<div class="panel"><div class="nm" style="font-weight:700;margin-bottom:4px">${SN(s)}</div>
+    <div class="hint" style="margin:0 0 8px">${pct(100*v.with_equipment/v.entries)} of problem entries name equipment, ${pct(100*v.with_failure/v.entries)} a failure term.</div>
+    <div class="subh" style="font-size:12px;color:var(--muted);font-weight:600;margin:6px 0">Equipment named most often (entries · failure terms seen with it)</div>${off}
+    <div class="subh" style="font-size:12px;color:var(--muted);font-weight:600;margin:14px 0 6px">Equipment and failure seen together</div>${pr}</div>`;
+}).join("");
+/*/panel:entities*/
+
+/*panel:equipment_ids*/
+// ---- 6b. equipment tags
+const TG = D.tags;
+$("tagdesc").innerHTML = `Equipment IDs written in the problem entries (for example P-123A, CV-12345, 2R-34), listed when the same ID appears
+  in problem entries in at least 6 separate months. The description is the one operators write next to the ID; the failure terms come from
+  DACKAR's entity recognition on the same entries.`;
+(function () {
+  let cur = SITES[SITES.length - 1];
+  const tabs = $("tabsT");
+  const draw = () => {
+    tabs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.s === cur));
+    const v = TG[cur];
+    $("tagtab").innerHTML = `<table><tr><th>Equipment ID</th><th>Description in the log</th><th class="num">Entries</th><th class="num">Months</th>
+      <th>Span</th><th>Failure terms</th></tr>` + v.top.map(r => `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(r.tag)}</td>
+      <td>${esc(r.description || "–")}${r.monitored ? ' <span class="auto">monitoring plan</span>' : ""}
+        <details><summary>First and last entry</summary>${r.samples.map(x => `<div class="sample"><b>${x.date}</b> ${esc(x.text)}</div>`).join("")}</details></td>
+      <td class="num">${fmt(r.entries)}</td><td class="num">${r.months}</td><td style="white-space:nowrap">${r.first}–${r.last}</td>
+      <td>${r.failures.map(esc).join(", ")}</td></tr>`).join("") + `</table>`;
+    $("tagnote").innerHTML = `${fmt(v.entries_with_tag)} of ${fmt(v.entries)} problem entries (${pct(100*v.entries_with_tag/v.entries)}) at ${SN(cur)} write an equipment ID;
+      ${fmt(v.tags_recurring)} IDs recur over 6 months or more (top ${v.top.length} shown). ${fmt(v.list_entries)} entries that list more than 3 IDs
+      (tests or rounds covering several pieces of equipment) are not counted toward any one ID. Operators often name equipment by word only ("the pump"),
+      so this list is partial; the work-order record carries the exact equipment for every entry.`;
+  };
+  tabs.innerHTML = SITES.map(s => `<button data-s="${s}">${SN(s)} · ${fmt(TG[s].tags_recurring)}</button>`).join("");
+  tabs.addEventListener("click", e => { if (e.target.dataset.s) { cur = e.target.dataset.s; draw(); } });
+  draw();
+})();
+/*/panel:equipment_ids*/
+
+/*panel:fact_or_guess*/
+// ---- 7. fact or guess
+const tot = k => SITES.reduce((a, s) => a + N[s][k], 0);
+$("fcdesc").innerHTML = `When an operator writes down a cause ("tripped due to ...", "caused by ..."), is it stated as fact or hedged
+  ("possible", "suspected", "appears to", "may be")? Of the <b>${fmt(tot("cause"))}</b> problem entries that state a cause, only
+  <b>${pct(100*tot("cause_hedged")/tot("cause"))}</b> hedge it.`;
+const FC = [["Problem entries that state a cause", s => N[s].cause / N[s].entries],
+            ["…of those, the cause is hedged", s => N[s].cause_hedged / Math.max(1, N[s].cause)],
+            ["All problem entries with hedging words", s => N[s].hedged / N[s].entries]];
+$("fc").innerHTML = FC.map(([l, f]) => `<div style="margin:8px 0"><div style="font-size:12px;color:var(--muted)">${l}</div>` +
+  SITES.map((s, i) => `<div class="bar"><span class="l" style="width:170px">${SN(s)}</span><span class="t"><span style="width:${100*f(s)}%;background:${SC[i]}"></span></span>
+    <span class="v">${pct(100*f(s))}</span></div>`).join("") + `</div>`).join("");
+$("fcnote").innerHTML = `Shift logs record the cause seen at the time, written as fact. Whether it was the real cause is settled later, in the
+  condition report or work order, which is one more reason to read those records alongside the logs.
+  Hedging is detected with DACKAR's conjecture keywords (${fmt(tot("hedged_dackar"))} entries) plus common shift-log hedges (suspected, appears to,
+  may be, might, could be); schedule words such as "upcoming" are not counted.`;
+/*/panel:fact_or_guess*/
+
+/*panel:causes*/
+// ---- 7b. stated causes (local LLM, grounded)
+const CZ = D.causal;
+$("cadesc").innerHTML = `Each problem entry that states a cause and belongs to a recurring issue was read by a language model running on this
+  machine, which wrote down the component, the stated cause and the effect, using only words in the entry (anything not in the entry is dropped).
+  Effects are grouped into a few outcomes; under each, the causes operators gave most often.`;
+(function () {
+  let cur = SITES[SITES.length - 1];
+  const tabs = $("tabsC");
+  const draw = () => {
+    tabs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.s === cur));
+    const v = CZ.sites[cur];
+    if (!v || !v.outcomes.length) { $("catab").innerHTML = `<div class="hint">No causal relations read yet for this site.</div>`; $("canote").innerHTML = ""; return; }
+    const omax = Math.max(...v.outcomes.map(o => o.n));
+    $("catab").innerHTML = v.outcomes.map(o => `<div class="issue"><div class="bar"><span class="l" style="width:150px;font-weight:700;color:var(--ink)">${esc(o.outcome)}</span>
+        <span class="t"><span style="width:${100*(o.n-o.n_conj)/omax}%;background:var(--accent2)"></span><span style="width:${100*o.n_conj/omax}%;background:var(--warn)"></span></span>
+        <span class="v">${fmt(o.n)}</span></div>
+      ${o.mechanisms.map(m => `<div class="sample"><b>${m.n}${m.n_conj ? ` (${m.n_conj} hedged)` : ""}</b> ${esc(m.component)}: ${esc(m.cause)}</div>`).join("")}</div>`).join("");
+    $("canote").innerHTML = `${fmt(v.with_relation)} of ${fmt(v.read)} entries read at ${SN(cur)} gave a complete statement (component, cause and effect);
+      ${fmt(v.hedged)} of ${fmt(v.relations)} statements are hedged (orange). Counts are entries; unit numbers are removed so "11" and "12 charging pump" pool.`;
+  };
+  tabs.innerHTML = SITES.map(s => `<button data-s="${s}">${SN(s)}</button>`).join("");
+  tabs.addEventListener("click", e => { if (e.target.dataset.s) { cur = e.target.dataset.s; draw(); } });
+  draw();
+})();
+/*/panel:causes*/
+
+/*panel:ask*/
+// ---- 8. the ask
+$("ask").innerHTML = `<p>Every count on this page comes from the operator logs alone. The logs tell us <b>that</b> something keeps happening; they rarely
+  say <b>why</b>, or whether the fix held. That is in the work-order and condition-report records, and the logs already point to them:
+  <b>${fmt(H.work_orders)}</b> distinct work orders are cited.</p>
+  <ul><li><b>Root cause and repair:</b> what was found and replaced for each recurring problem.</li>
+  <li><b>Did the fix hold:</b> link each repair to whether the alarms or leaks came back (as in the flow meter example).</li>
+  <li><b>Exact equipment:</b> the work order carries the equipment and its functional location, so issues can be tied to assets and sister equipment.</li></ul>`;
+/*/panel:ask*/
+
+/*panel:method*/
+// ---- method
+const ex = B.excluded.reduce((a, x) => { a[x.reason] = (a[x.reason] || 0) + x.texts; return a; }, {});
+$("method").innerHTML = `<ul>
+  <li><b>Source:</b> eSOMS operator shift logs, ${fmt(H.entries)} entries, ${H.year_first}–${H.year_last}. No other data is used.</li>
+  <li><b>Problems only:</b> recurrence looks at entries with a problem word (trip, failed, leak, vibration, alert, erratic, unexpected, would not, …).
+    Tech Spec / LCO records, routine operations, completed tests and negated wording ("no leakage") are left out.</li>
+  <li><b>Same meaning:</b> entries are compared with a text-embedding model; a similarity of at least ${B.threshold} counts as "the same problem".
+    Dates, times, numbers and work-order numbers are masked before comparison.</li>
+  <li><b>Recurrence means logged again.</b> It mixes real repeat failures with things operators simply mention often. Read it as a list of leads to check.</li>
+  ${Object.keys(ex).length ? `<li><b>Left out of the lists:</b> ${Object.entries(ex).map(([k, v]) => `${k} (${fmt(v)} entries)`).join("; ")}.</li>` : ""}
+  <li><b>Stated causes</b> (sections 4 and 7b) come from DACKAR's causal extractor with a local language model (Ollama, qwen2.5 14B);
+    no text leaves this machine. It reads ${fmt(CZ.read)} of the ${fmt(CZ.scope)} cause-stating entries in recurring issues. It records what the operator
+    wrote, not a verified cause.</li>
+  <li><b>Equipment IDs</b> (section 6b) are found by their written shape (letters, dash, digits: P-123A, CV-12345, 2R-34, 12B-AB).
+    Clearance orders (CO-), fire zones (FZ-), unit labels (U-) and procedure numbers are left out.</li>
+  <li><b>Equipment and failure terms</b> (section 6) come from DACKAR's rule-based entity recognition with its general keyword library.
+    It names equipment types, not specific equipment, and a few terms that are not equipment in these logs ("CAP", "alarm", "line") are left out.</li>
+  <li><b>Issue names</b> marked "draft name" were written by a local language model from each issue's own entries and have not been reviewed yet.
+    Names without the mark were reviewed by a person.</li>
+  <li><b>Personnel identifiers</b> (user ids, personnel codes, names) are masked in the sample entries.</li></ul>`;
+$("foot").textContent = `Generated ${D.generated} by DACKAR (Idaho National Laboratory). For review by plant staff; not for distribution.`;
+/*/panel:method*/
+</script></body></html>

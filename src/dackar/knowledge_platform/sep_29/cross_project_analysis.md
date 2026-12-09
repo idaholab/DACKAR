@@ -1,7 +1,8 @@
 # Cross-Project Knowledge Platform — Notes for the Oct 27 Meeting
 
 **Created:** 2026-10-20 · **Restructured:** 2026-10-26 · **Updated:** 2026-11-18 (after the Oct 27
-meeting and the November team sketch, §2e) · design notes, shared on branch `mandd/architecture_notes`
+meeting and the November team sketch, §2e) · **Updated:** 2026-12-04 (four rules from the first
+workflow, §2f) · design notes, shared on branch `mandd/architecture_notes`
 **Purpose:** Gather robust ideas for the Oct 27 discussion (action item 1 from the Oct 12
 meeting: notes and observations about APIs for the shared data structures). Scope is the three
 projects that will rely on the knowledge platform — RCA, Outage (FY-27), Licensing (ISU).
@@ -351,6 +352,54 @@ Sketched with the team after the Oct 27 meeting. Four steps, then the rules agre
   source id in its metadata, so whatever update policy is chosen later can work on data already
   ingested without re-parsing it. Tracked in §6.
 
+### 2f. Four rules from the first workflow (agreed 2026-12-04)
+
+The first workflow being built on the platform turns a plant's raw data into one dashboard (plan:
+`../dec_04/plant_dashboard_pipeline_plan.md`). It is grounded in two analyses already done: the
+circulating water system (work orders, condition reports, outage reports, operator logs, an equipment
+master, a topology and sensor anomalies) and a utility's operator logs alone (1.4 million entries, no
+equipment list). Those analyses needed four things the rules above do not cover.
+
+1. **Provisional equipment.** The rules above assume an equipment list or an MBSE model is ingested.
+   Sometimes neither is available, and equipment IDs appear only in free text (as in the operator-log
+   analysis, where IDs such as `CV-12345` were found by their written shape).
+   - An ID found in text becomes a **provisional equipment node**: `status: provisional`, with the
+     confidence basis `tag_shape` (§5e). The description operators write next to the ID is kept as an
+     attribute.
+   - When an equipment list or model arrives, a provisional node that matches a listed ID is merged
+     into the listed node and keeps its edges. A provisional node that matches nothing stays
+     provisional.
+   - This extends the rule that a full model must keep the ID list's node ids (§2e): a provisional
+     node's id must also survive the merge, so no document-to-equipment edge has to be rebuilt.
+   - The CWS demo already did a version of this (`alias_unresolved` nodes in `stage67_kg_ingest`).
+
+2. **Derived concepts.** Some analyses create new concepts rather than relations: a cluster of log
+   entries that describe the same recurring problem, or a thread of entries that cite the same work
+   order. These fit neither `persist` as defined (a canonical concept from a source) nor
+   `assert_relation` (a link between concepts that already exist).
+   - They are written with **`persist`**, with `origin` set to `deterministic` or `model` (§5e) and a
+     named `producer`.
+   - Their `canonical_id` is minted from the producer and the sorted ids of their members, so a rerun
+     with the same members gives the same id.
+   - When the members change, the producer **replaces** its earlier output, as for `assert_relation`
+     (§5c). The membership edges are written with `assert_relation` under the same producer.
+
+3. **Review points inside a workflow.** §3 places people at the two ends of a workflow: choosing it and
+   reviewing its artifact. Both analyses also needed people in the middle: to tune a text filter, drop
+   lists of terms that are not equipment, similarity thresholds, and the short names given to recurring
+   issues.
+   - A workflow may declare **review points**. At each, it writes a review file and stops.
+   - The person's edits go into the workflow's configuration (the plant's part of the domain pack), or
+     are written as relations with the confidence basis `human_confirmed` (§5e).
+   - The workflow then resumes from that point, not from the start.
+
+4. **Capability declarations.** A plant may send six data types or only one. Each analytics method
+   declares the data it needs (record types, fields, and other methods' outputs).
+   - A workflow runs a method only when its needs are met; otherwise it skips the method and reports
+     the reason in its artifact.
+   - The declarations are also what lets the workflow catalog (§3) tell a user what a workflow can do
+     with the data a given plant has supplied.
+
 ---
 
 ## 3. How users drive the platform (the interaction model)
@@ -401,7 +450,9 @@ done later by analytics; an equipment-ID list counts as an MBSE model with nodes
 KG must never drift apart, on any write path; every analytics write carries provenance; every data
 element keeps metadata back to its source file. From the write-side discussion (§5c): a third
 write intent, `assert_relation`, for relations between existing concepts; and a write journal that
-guarantees Chroma and the KG stay in sync.
+guarantees Chroma and the KG stay in sync. From the first workflow (§2f): provisional equipment nodes
+for IDs found in text, merged when a list arrives; derived concepts written with `persist` and a
+member-based id; review points inside a workflow; capability declarations on every analytics method.
 
 ---
 

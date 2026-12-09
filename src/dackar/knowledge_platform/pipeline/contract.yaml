@@ -1,0 +1,167 @@
+# Plant data contract: the record types the plant-dashboard workflow accepts.
+#
+# General and plant-neutral: it ships with DACKAR. A plant supplies files plus a manifest
+# (manifests/*.yaml) that maps its files and columns onto these types. Plan:
+# knowledge_platform/dec_04/plant_dashboard_pipeline_plan.md, section 6.
+#
+# Per type:
+#   kg_node      the KG schema node this type is projected to (knowledge_graph/schemas/*.toml);
+#                null = no node yet (a schema gap, listed under schema_gaps).
+#   text         whether the type carries narrative (goes to Chroma).
+#   fields       contract field -> {required, kind, note}. kind: id, datetime, date, string, text,
+#                category, flag, number, ref (an ID of another record).
+#   identity     how the canonical id is minted when the source has no unique record number.
+#
+# In a manifest, a field is filled from a column (columns:), a constant for the whole source
+# (constants:, for example a single-site plant), or a per-file value (files: [{file, unit}]).
+#
+# Canonical id: {source_type}:{doc_type}:{source_id}  (platform rule, cross_project_analysis.md §2e).
+
+contract_version: "0.1"
+
+formats:
+  accepted: [csv, xlsx, parquet]
+  later: [pdf, docx, txt]          # through the licensing parsers once merged (plan, section 2 risks)
+  one_type_per_file: true          # a file or sheet holds one record type
+
+field_kinds: [id, datetime, date, string, text, category, flag, number, ref]
+
+types:
+  operator_log:
+    description: Shift log entries written by operators.
+    kg_node: null                  # schema gap: no log-entry node yet
+    text: true
+    fields:
+      source_id:   {required: false, kind: id, note: "rarely present; minted when absent (see identity)"}
+      date:        {required: true,  kind: date, note: "shift date; the canonical date"}
+      timestamp:   {required: false, kind: datetime, note: "entry time, when finer than the shift date"}
+      site:        {required: true,  kind: category}
+      unit:        {required: false, kind: category}
+      text:        {required: true,  kind: text}
+      entry_type:  {required: false, kind: category}
+      log_name:    {required: false, kind: category, note: "which log the entry belongs to"}
+      shift:       {required: false, kind: category}
+      author:      {required: false, kind: string, note: "personnel id; masked in every output"}
+      position:    {required: false, kind: category, note: "operator position"}
+    identity:
+      when_no_source_id: content_hash
+      hash_fields: [all]           # every mapped column, so rolled-forward copies differ by shift/author
+      tiebreak: row_order          # rows identical in every column get #2, #3, ...
+
+  work_order:
+    description: Maintenance work orders.
+    kg_node: work_order
+    text: true
+    fields:
+      source_id:     {required: true,  kind: id}
+      date:          {required: true,  kind: date, note: "created or reported date"}
+      site:          {required: false, kind: category}
+      unit:          {required: false, kind: category}
+      text:          {required: true,  kind: text, note: "title and description; several columns joined in order"}
+      status:        {required: false, kind: category, note: "KG requires it: mapped to open/in_progress/completed/cancelled, raw value kept"}
+      priority:      {required: false, kind: category}
+      close_date:    {required: false, kind: date}
+      equipment_ref: {required: false, kind: ref}
+
+  condition_report:
+    description: Condition or corrective-action-program reports.
+    kg_node: condition_report
+    text: true
+    fields:
+      source_id:     {required: true,  kind: id}
+      date:          {required: true,  kind: date, note: "first non-empty of the mapped date columns"}
+      site:          {required: false, kind: category}
+      unit:          {required: false, kind: category}
+      text:          {required: true,  kind: text, note: "narrative fields joined in order; field names kept for epistemics"}
+      status:        {required: false, kind: category}
+      severity:      {required: false, kind: category}
+      equipment_ref: {required: false, kind: ref}
+
+  outage_report:
+    description: Outage or event reports.
+    kg_node: outage_instance
+    text: true
+    fields:
+      source_id:     {required: true,  kind: id}
+      date:          {required: true,  kind: date, note: "start date"}
+      end_date:      {required: false, kind: date}
+      site:          {required: false, kind: category}
+      unit:          {required: false, kind: category}
+      text:          {required: true,  kind: text}
+      outage_type:   {required: false, kind: category, note: "KG requires it: planned/unplanned/...; schema gap when absent"}
+      status:        {required: false, kind: category, note: "KG requires it; schema gap when absent"}
+      equipment_ref: {required: false, kind: ref}
+
+  equipment_master:
+    description: Equipment list. A list with no relations is a minimal MBSE model (§2e).
+    kg_node: element_usage
+    text: false
+    fields:
+      source_id:   {required: true,  kind: id, note: "the equipment tag; becomes the element_usage id"}
+      name:        {required: false, kind: string, note: "KG requires it; the tag is used when absent"}
+      type:        {required: false, kind: category}
+      system:      {required: false, kind: ref}
+      unit:        {required: false, kind: category}
+
+  system:
+    description: Plant systems.
+    kg_node: element_usage
+    text: false
+    fields:
+      source_id:   {required: true,  kind: id}
+      name:        {required: false, kind: string}
+
+  topology_edge:
+    description: Connections between systems and equipment (MBSE or an edge list).
+    kg_node: null                  # an edge, not a node: projected as KG relations
+    text: false
+    fields:
+      from_id:     {required: true,  kind: ref}
+      to_id:       {required: true,  kind: ref}
+      relation:    {required: true,  kind: category, note: "mapped to a declared KG relation"}
+      medium:      {required: false, kind: category}
+
+  monitored_variable:
+    description: Sensor or monitored variable, tied to the equipment it measures.
+    kg_node: monitored_variable
+    text: false
+    fields:
+      source_id:     {required: true,  kind: id}
+      equipment_ref: {required: false, kind: ref}
+      description:   {required: false, kind: string}
+
+  sensor_anomaly:
+    description: A detected anomaly window on a monitored variable.
+    kg_node: anomaly
+    text: false
+    fields:
+      source_id:   {required: false, kind: id, note: "minted from variable and start time when absent"}
+      variable:    {required: true,  kind: ref}
+      date:        {required: true,  kind: datetime, note: "start of the window (t_detection in the KG)"}
+      end:         {required: false, kind: datetime}
+      score:       {required: false, kind: number}
+    identity:
+      when_no_source_id: fields
+      hash_fields: [variable, date]
+
+  # In the contract, not built until a plant sends them:
+  alarm_log:   {description: Alarm and annunciator events., kg_node: null, text: false, planned: true}
+  pm_schedule: {description: Preventive maintenance plan and history., kg_node: null, text: false, planned: true}
+
+gate:
+  - "the file's type is declared in the manifest and every required field is mapped to a real column"
+  - "dates parse with the manifest's format (or are detected and reported)"
+  - "source_id is unique within the type, or the id is minted by the type's identity rule"
+  - "text is not empty after cleaning; empty-text records are kept for counts, not for text analysis"
+  - "flags are normalized (for example '1.'/'0.' -> true/false) and padded codes stripped; each fix is reported"
+  - "identity only: equipment and entities inside a record are found later, by analysis (A4, A5)"
+  - "every record keeps a pointer to its source file and row"
+
+# Gaps between this contract and the KG schemas, to resolve in phase 3 (schemas are extended, not
+# bypassed; the gate rejects undeclared node types).
+schema_gaps:
+  - "operator_log has no KG node. Proposal: a log_entry node in documentSchema.toml or a new logSchema.toml"
+  - "outage_instance requires outage_type and status, which outage reports may not carry"
+  - "work_order requires status, from a 4-value list; plant status codes need a mapping, with the raw value kept"
+  - "element_usage requires name; provisional equipment found in text (rule §2f-1) has only a tag and a description"
+  - "derived concepts (issue clusters, work-order threads, rule §2f-2) have no node type yet"
