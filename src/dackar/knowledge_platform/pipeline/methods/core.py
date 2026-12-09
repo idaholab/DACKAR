@@ -127,6 +127,18 @@ def flag_expression(expr: str, flags: pd.DataFrame) -> pd.Series:
     return out
 
 
+def _only_where(ctx: Context, u: pd.DataFrame, attr: str) -> pd.Series:
+    """Distinct texts at least one of whose records has the attribute ``attr`` set (a record flag from
+    the manifest, ``attr.<name>``), for a problem view limited to part of the log (one system)."""
+    df = ctx.frame(LOG)
+    col = f"attr.{attr}"
+    if col not in df:
+        raise ValueError(f"problem_filter.only_where: the operator log has no attribute '{attr}'")
+    hit = df.loc[df[col].fillna(False).astype(bool), ["site", "text"]].drop_duplicates()
+    keys = set(zip(hit["site"], hit["text"]))
+    return pd.Series([(s, t) in keys for s, t in zip(u["site"], u["text"])], index=u.index)
+
+
 def _a3(ctx: Context) -> Dict[str, Any]:
     p, pf = ctx.profile, ctx.profile["problem_filter"]
     u = units(ctx)
@@ -147,6 +159,8 @@ def _a3(ctx: Context) -> Dict[str, Any]:
     if sat:
         flags["sat_complete"] = U.str.contains(re.compile(sat["pattern"])) & ~flags[sat.get("unless", "problem")]
     keep = flag_expression(pf["keep"], flags)
+    if pf.get("only_where"):                       # the problem view reads one part of the log only
+        keep &= _only_where(ctx, u, pf["only_where"])
     u = u.join(flags)
     u["keep"] = keep
     ctx.data["units"] = u
@@ -155,6 +169,8 @@ def _a3(ctx: Context) -> Dict[str, Any]:
            "kept_by_site": {str(k): int(v) for k, v in u.loc[keep, "site"].value_counts().sort_index().items()}}
     for f in flags:
         out[f"flag_{f}"] = int(flags[f].sum())
+    if pf.get("only_where"):
+        out["only_where"] = pf["only_where"]
     return out
 
 

@@ -203,3 +203,47 @@ def test_a14_ranks_hubs_by_own_records_and_skips_systems(tmp_path):
     assert [h["tag"] for h in out["hubs"]][:2] == ["P1", "V1"]                         # SYS is a container
     assert out["hubs"][0]["records_own"] == {"operator_log": 1, "work_order": 1, "condition_report": 0}
     assert out["equipment_with_records"] == 2
+
+
+def test_a3_only_where_limits_the_problem_view_to_flagged_records():
+    from dackar.knowledge_platform.pipeline.methods.core import _a3
+    df = pd.DataFrame({"site": ["S"] * 4, "date": pd.to_datetime(["2020-01-01"] * 4), "has_text": True,
+                       "text": ["PUMP A TRIPPED ON LOW FLOW", "PUMP A TRIPPED ON LOW FLOW", "FAN B TRIPPED ON OVERLOAD",
+                                "ROUTINE ROUND COMPLETED OK"],
+                       "text_hash": ["a", "a", "b", "c"], "attr.sys_flag": [False, True, False, True]})
+    prof = load_profile()
+    ctx = Context(run_dir="", run_id="t", profile=prof, records={"operator_log": df})
+    assert _a3(ctx)["kept"] == 2                                    # both trips, no restriction
+    prof["problem_filter"] = dict(prof["problem_filter"], only_where="sys_flag")
+    ctx = Context(run_dir="", run_id="t", profile=prof, records={"operator_log": df})
+    out = _a3(ctx)
+    assert out["kept"] == 1 and out["only_where"] == "sys_flag"     # one of its two records is flagged
+    assert ctx.data["problem_units"]["text"].tolist() == ["PUMP A TRIPPED ON LOW FLOW"]
+    prof["problem_filter"]["only_where"] = "no_such_flag"
+    with pytest.raises(ValueError, match="no attribute"):
+        _a3(Context(run_dir="", run_id="t", profile=prof, records={"operator_log": df}))
+
+
+def test_a8_sets_aside_log_entries_missing_a_required_field(tmp_path, monkeypatch):
+    """As the load does: a log entry with no date is not written to the graph, and is counted."""
+    import numpy as np
+    from dackar.knowledge_platform.pipeline import load as L
+    from dackar.knowledge_platform.pipeline.methods.embed import _a8
+    from dackar.knowledge_platform.protocol import Platform
+    from dackar.knowledge_platform.protocol.stores import InMemoryContent, InMemoryGraph
+
+    def fake_embedder(model=None):
+        def embed(texts):
+            return np.ones((len(texts), 4), dtype="float32")
+        embed.failed = 0
+        return embed
+    monkeypatch.setattr(L, "ollama_embedder", fake_embedder)
+    df = pd.DataFrame({"canonical_id": ["c:operator_log:0", "c:operator_log:1"], "site": ["S", "S"],
+                       "date": [pd.Timestamp("2020-01-01"), pd.NaT], "has_text": True,
+                       "text": ["PUMP A TRIPPED ON LOW FLOW", "PUMP B TRIPPED ON LOW FLOW"],
+                       "text_hash": ["a", "b"], "source_type": "c", "source_file": "f", "source_row": [0, 1]})
+    prof = load_profile()
+    prof["embeddings"] = {"model": "x", "scope": "all"}
+    plat = Platform(InMemoryGraph(), InMemoryContent(), str(tmp_path / "run"), "r1")
+    out = _a8(Context(run_dir=str(tmp_path / "run"), run_id="r1", profile=prof, records={"operator_log": df}, platform=plat))
+    assert out["set_aside_missing_required"] == 1 and plat.graph.count() == 1

@@ -704,3 +704,27 @@ Adding a panel is adding a folder.
   the first plant's page is identical; the second plant's is identical apart from its section marks,
   which were letters and are now numbers (0 to 6). The second plant's page data also loses an
   equipment-ID table that nothing on its page showed.
+
+## 20. Problem view for the second plant (2026-12-09)
+
+The second plant's log covers every station system, while its page is about one system. Its problem
+view (recurring problems, issue names, stated causes) reads that system's entries only.
+
+- **The filter can be limited to part of the log** (`problem_filter.only_where: <record attribute>`):
+  a distinct entry is kept only when one of its records carries that flag. Only the problem view
+  narrows; equipment linking still reads every entry.
+- **Word set:** the first plant's general problem and symptom words, with negated wording and zero
+  readings blanked first; its plant-specific exclusions (procedure titles, status records) are not
+  used. Chosen from counts (how many entries each word catches, and how many only it catches); sample
+  entries per word went to a local review file for the plant owner. The words are not yet tuned
+  against those samples: "low", "high" and "alarm" add the most entries and are the most likely to
+  catch routine readings.
+- **Wording follows the plant:** `dashboard.problem_scope` names the part of the log the problem view
+  reads, for the coverage and method notes; the method note mentions status lines only when the filter
+  has such a flag.
+- **Found on the way:** A8 (embeddings) wrote log entries with no date, which the load had set aside;
+  the gate refused them. A8 now sets them aside too, and counts them.
+
+**First result (neutral terms):** a few hundred problem entries for the system, a handful of recurring
+problems (all with model-drafted names, awaiting review), no monitored conditions, and few stated causes
+(most cause-stating entries are not in a recurring issue).

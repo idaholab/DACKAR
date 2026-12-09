@@ -136,7 +136,8 @@ def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
     a3, a7 = F.get("A3"), F.get("A7")
     D["coverage"] = {"all": D.get("headline", {}).get("entries", (a1 or {}).get("records", 0)),
                      "distinct": D.get("headline", {}).get("distinct", 0),
-                     "wo_texts": (a7 or {}).get("wo_texts", 0), "recurrence": (a3 or {}).get("kept", 0)}
+                     "wo_texts": (a7 or {}).get("wo_texts", 0), "recurrence": (a3 or {}).get("kept", 0),
+                     "problem_scope": (profile.get("dashboard") or {}).get("problem_scope", "")}
     # each panel's own data, for the panels whose findings exist
     for p in PANELS.values():
         if p.data is None or p.key in D or _missing(F, p):
@@ -207,8 +208,11 @@ def _method_bullets(D: Dict[str, Any], F: Dict[str, Any], profile) -> List[str]:
     if H.get("entries"):
         b.append(f"<b>Source:</b> {src}; {H['entries']:,} log entries, {H.get('year_first')}–{H.get('year_last')}.")
     if "A3" in F:
-        b.append("<b>Problems only:</b> the problem lists read entries with a problem word (trip, failed, leak, vibration, erratic, "
-                 "would not, …); routine status lines and negated wording are left out.")
+        scope = (profile.get("dashboard") or {}).get("problem_scope")
+        left_out = "routine status lines and negated wording are" if F["A3"].get("flag_status_record") is not None \
+            else "negated wording is"
+        b.append(f"<b>Problems only:</b> the problem lists read {scope + ' ' if scope else ''}entries with a problem word "
+                 f"(trip, failed, leak, vibration, erratic, would not, …); {left_out} left out.")
     if D.get("hookB"):
         B = D["hookB"]
         b.append(f"<b>Same meaning:</b> entries are compared with a text-embedding model; a similarity of at least {B['threshold']} "
