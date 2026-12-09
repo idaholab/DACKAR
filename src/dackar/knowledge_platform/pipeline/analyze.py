@@ -52,7 +52,7 @@ def load_records(run_dir: str) -> dict:
 
 
 def analyze(run_dir: str, profile_path: str, stores: bool = False, only: List[str] | None = None,
-            run_id: str | None = None) -> Context:
+            run_id: str | None = None, stop_at=None) -> Context:
     run_id = run_id or time.strftime("analyze-%Y%m%d-%H%M%S")
     profile = load_profile(profile_path)
     platform = None
@@ -60,7 +60,7 @@ def analyze(run_dir: str, profile_path: str, stores: bool = False, only: List[st
         from .load import make_platform
         platform = make_platform(run_dir, run_id)
     ctx = Context(run_dir=run_dir, run_id=run_id, profile=profile, records=load_records(run_dir), platform=platform)
-    run_methods(ALL, ctx, only=only)
+    run_methods(ALL, ctx, only=only, stop_at=stop_at)
     if platform is None:
         out = os.path.join(run_dir, "analysis")
         os.makedirs(out, exist_ok=True)

@@ -371,10 +371,13 @@ def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> 
     return html.replace("/*__DATA__*/", payload)
 
 
-def present(run_dir: str, profile_path: str, out_path: Optional[str] = None) -> Dict[str, Any]:
+def present(run_dir: str, profile_path: str, out_path: Optional[str] = None,
+            findings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Build the page from ``findings`` (one run's, as ``run.py`` passes them), else from the latest
+    findings files on disk."""
     from .load import make_platform
     profile = load_profile(profile_path)
-    F = load_findings(run_dir)
+    F = findings if findings is not None else load_findings(run_dir)
     plat = make_platform(run_dir, "present")
     text = TextSource(plat.content)
     text.prefetch(_hashes(F))

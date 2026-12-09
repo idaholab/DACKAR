@@ -9,7 +9,8 @@ A method (``methods/``) declares (rule §2f-4, cross_project_analysis.md):
 
 The runner checks each method's needs, runs it or skips it with the reason, saves a counts-only
 findings file per method (``save_artifact``) and writes ``run_log.json``. Review points (rule §2f-3)
-are methods whose ``review`` flag is set: the run stops after them, and resumes when rerun.
+are methods whose ``review`` flag is set: after each, ``stop_at(method, findings)`` decides whether the
+run stops there (``run.py`` stops until a person approves; a rerun resumes).
 """
 from __future__ import annotations
 
@@ -71,7 +72,7 @@ def missing_needs(m: Method, ctx: Context, done: set) -> List[str]:
 
 
 def run_methods(methods: List[Method], ctx: Context, only: Optional[List[str]] = None,
-                stop_at_review: bool = False) -> Dict[str, Any]:
+                stop_at: Optional[Callable[[Method, Dict[str, Any]], bool]] = None) -> Dict[str, Any]:
     log = {"run_id": ctx.run_id, "methods": []}
     done: set = set()
     for m in methods:
@@ -94,7 +95,7 @@ def run_methods(methods: List[Method], ctx: Context, only: Optional[List[str]] =
         if ctx.platform is not None:
             ctx.platform.save_artifact(f"findings/{m.code}_{m.producer}.json", out)
         print(f"  {m.code:4} {m.name:28} ran in {entry['seconds']}s  {entry['summary']}", flush=True)
-        if m.review and stop_at_review:
+        if m.review and stop_at is not None and stop_at(m, out):
             entry["review_point"] = True
             break
     path = os.path.join(ctx.run_dir, "run_log.json")

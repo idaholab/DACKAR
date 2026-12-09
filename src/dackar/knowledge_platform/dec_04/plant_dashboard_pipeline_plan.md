@@ -648,3 +648,32 @@ identical.
 
 **New test:** `test_end_to_end.py` ingests a small synthetic plant and runs every method in a tree
 without the notebooks. It passes in a clean copy of the repository.
+
+## 18. One command per plant (2026-12-09)
+
+`pipeline/run.py` runs a plant folder (`manifest.yaml`, `profile.yaml`, `run/`) through the five steps
+in order: check, ingest, load, analyze, present. It stops at each review point the plan lists (the
+ingest report, then A1, A3, A4, A5, A9, A10), says what to look at, and writes the output under review
+to `run/review/<point>.json`. The person edits the profile if needed and reruns; when the output looks
+right, `--approve <point>` records it and the run goes on to the next point.
+
+    python -m dackar.knowledge_platform.pipeline.run <plant_dir> [--approve POINT]
+
+- **An approval covers what was seen.** It is kept in `run/state.json` as a fingerprint of the output
+  at that point (run-to-run noise such as timings, cache hits and write counts left out). New data or
+  a profile edit that changes the output stops the run there again; one that does not, does not.
+- **Resuming.** Ingest is skipped when the manifest, the contract and the files are unchanged; load
+  when the ingest and the profile settings it reads are unchanged. The analysis reruns from its first
+  method each time, since methods pass large tables to each other in memory; its slow parts (NER,
+  embeddings, cause extraction, name drafts) come from the run cache.
+- **Stores.** Load and store writes run only when `NEO4J_URI` is set. Without it the analysis runs
+  without stores: the in-memory graph does not outlive one process, and the gate refuses relations to
+  nodes it cannot see.
+- **The page is built from this run's findings,** not from whatever findings files are newest on disk.
+
+The runner's unused `stop_at_review` flag became a `stop_at(method, findings)` callback, so the
+runner itself stays free of any notion of approval.
+
+**New test:** on the synthetic plant, the command stops at all seven points in order, builds the page
+once all are approved, skips ingest on a rerun, and stops at A3 again after a profile edit that changes
+what the filter keeps.
