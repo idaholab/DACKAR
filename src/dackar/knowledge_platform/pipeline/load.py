@@ -32,7 +32,7 @@ import pandas as pd
 from ..protocol import Platform, ingest_envelope
 from ..protocol.stores import ChromaContent, InMemoryContent, InMemoryGraph, Neo4jGraph
 
-LABEL_FOR_TYPE = {"operator_log": "log_entry"}          # contract type -> graph label (others: phase 6)
+from .nodes import LABEL_FOR_TYPE, TEXT_TYPES, node_rows, structural_edges
 EMBED_MODEL = "nomic-embed-text"
 
 
@@ -76,26 +76,25 @@ def ollama_embedder(model: str = EMBED_MODEL, url: str = "http://localhost:11434
     return embed
 
 
-def problem_mask(df: pd.DataFrame) -> pd.Series:
-    """The eSOMS problem filter (recurrence notebook, cells rc01-rc05), applied to ingested records.
-
-    Reuses the notebook's own code so the scope matches the 28,430 entries exactly; this becomes
-    method A3 with its word lists in the plant profile (phase 4).
-    """
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "RCA", "diagrams", "esoms"))
-    import build_esoms_dashboard as b
-    rc = b._run("esoms_recurrence.ipynb", ["rc01", "rc03", "rc05"])
-    keep = set(zip(rc["E"]["site"], rc["E"]["text"]))
+def problem_mask(df: pd.DataFrame, profile) -> pd.Series:
+    """Records whose (site, text) the profile's problem filter keeps (method A3), for the
+    ``problem`` content scope. Uses the method itself, not a notebook."""
+    from .methods.core import _a3
+    from .runner import Context
+    ctx = Context(run_dir="", run_id="scope", profile=profile, records={"operator_log": df})
+    _a3(ctx)
+    keep = set(zip(ctx.data["problem_units"]["site"], ctx.data["problem_units"]["text"]))
     return pd.Series([(s, t) in keep for s, t in zip(df["site"], df["text"])], index=df.index)
 
 
-def make_platform(run_dir: str, run_id: str, embed: Optional[Callable] = None) -> Platform:
+def make_platform(run_dir: str, run_id: str, embed: Optional[Callable] = None,
+                  embed_model: str = EMBED_MODEL) -> Platform:
     if os.environ.get("NEO4J_URI"):
         graph = Neo4jGraph(os.environ["NEO4J_URI"], os.environ.get("NEO4J_USER", "neo4j"),
                            os.environ.get("NEO4J_PASSWORD", ""), os.environ.get("NEO4J_DATABASE"))
     else:
         graph = InMemoryGraph()
-    content = ChromaContent(os.path.join(run_dir, "chroma"), "platform_text", embed_model=EMBED_MODEL)
+    content = ChromaContent(os.path.join(run_dir, "chroma"), "platform_text", embed_model=embed_model)
     plat = Platform(graph, content, run_dir, run_id=run_id, embed=embed)
     if isinstance(graph, Neo4jGraph):
         graph.pk = plat.pk
@@ -103,29 +102,89 @@ def make_platform(run_dir: str, run_id: str, embed: Optional[Callable] = None) -
     return plat
 
 
-def load(run_dir: str, content_scope: str = "problem", run_id: Optional[str] = None) -> dict:
+STREAM_ROWS = 50_000          # a source larger than this is read and persisted in pieces of this size
+
+
+def _chunks(t: str, by_type: dict, paths: dict):
+    """Records of one type, whole when small, else in pieces (each file read by row groups)."""
+    if t in by_type:
+        yield pd.concat(by_type[t], ignore_index=True)
+        return
+    import pyarrow.parquet as pq
+    for path in paths[t]:
+        f = pq.ParquetFile(path)
+        for batch in f.iter_batches(batch_size=STREAM_ROWS):
+            yield batch.to_pandas()
+
+
+def load(run_dir: str, content_scope: Optional[str] = None, run_id: Optional[str] = None,
+         profile_path: Optional[str] = None) -> dict:
+    """Persist every ingested source: nodes (one per canonical concept), then structural relations,
+    then text into Chroma (``content_scope``: ``all``, ``problem`` or ``none``; default from the profile's
+    ``embeddings.scope``)."""
+    from .profile import load_profile
+    from ..protocol import Envelope
     run_id = run_id or time.strftime("load-%Y%m%d-%H%M%S")
+    profile = load_profile(profile_path)
+    scope = content_scope or profile.get_path("embeddings.scope", "problem")
+    codes = profile.get("codes") or {}
     rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json")))
-    embed = ollama_embedder()
-    plat = make_platform(run_dir, run_id, embed=embed)
+    embed = ollama_embedder(profile.get_path("embeddings.model", EMBED_MODEL))
+    plat = make_platform(run_dir, run_id, embed=embed, embed_model=profile.get_path("embeddings.model", EMBED_MODEL))
     pending = plat.replay()                               # finish anything an earlier run left open
-    out = {"run_id": run_id, "graph": type(plat.graph).__name__, "replayed": pending, "sources": []}
+    out = {"run_id": run_id, "graph": type(plat.graph).__name__, "replayed": pending, "scope": scope, "sources": []}
+    by_type: dict = {}
+    paths: dict = {}
     for src in rep["sources"]:
-        label = LABEL_FOR_TYPE.get(src.get("type"))
-        if "skipped" in src or label is None:
-            out["sources"].append({"type": src.get("type"), "skipped": "no graph label yet" if label is None else src["skipped"]})
+        if "skipped" in src:
+            out["sources"].append({"type": src.get("type"), "skipped": src["skipped"]})
             continue
-        df = pd.read_parquet(os.path.join(run_dir, "ingest", src["output"]))
+        path = os.path.join(run_dir, "ingest", src["output"])
+        paths.setdefault(src["type"], []).append(path)
+        if src["rows"] <= STREAM_ROWS:                     # small sources are read whole; large ones stream
+            by_type.setdefault(src["type"], []).append(pd.read_parquet(path))
+    # 1. nodes, structural types first so text records can link to them later
+    order = [t for t in ("system", "equipment_master", "monitored_variable", "sensor_anomaly") if t in paths] + \
+            [t for t in paths if t in TEXT_TYPES]
+    for t in order:
+        label = LABEL_FOR_TYPE[t]
         t0 = time.time()
-        node_fields = [c for c in df.columns if c not in ("text", "author") and not c.startswith("attr.")]
-        if content_scope == "none":
-            df = df.drop(columns=["text"])
-        elif content_scope == "problem":
-            m = problem_mask(df)
-            df = df.assign(text=df["text"].where(m))     # text kept only for records in scope
-        res = plat.persist_many(label, df, ingest_envelope(run_id), node_fields=node_fields, progress=True)
-        res.update({"type": src["type"], "label": label, "seconds": round(time.time() - t0, 1)})
+        res = {"nodes": 0, "content": 0, "embedded_now": 0, "batches": 0}
+        stats: dict = {}
+        for df in _chunks(t, by_type, paths):
+            rows, st = node_rows(t, df, codes)
+            # a record missing a field its node type requires (for example a log entry with no date)
+            # stays in the ingest records but is not written to the graph; it is counted, never guessed
+            req = [f for f in plat.required_fields(label) if f in rows.columns]
+            bad = rows[req].isna().any(axis=1) if req else pd.Series(False, index=rows.index)
+            if bad.any():
+                st["set_aside_missing_required"] = int(bad.sum())
+                rows = rows[~bad]
+            for k, v in st.items():
+                stats[k] = stats.get(k, 0) + v
+            if "text" in rows:
+                if scope == "none":
+                    rows = rows.drop(columns=["text"])
+                elif scope == "problem" and t == "operator_log":
+                    rows = rows.assign(text=rows["text"].where(problem_mask(df, profile)))
+            fields = [c for c in rows.columns if c not in ("text", "has_text")]
+            r = plat.persist_many(label, rows, ingest_envelope(run_id), node_fields=fields, progress=True)
+            for k in res:
+                res[k] += r[k]
+            del rows, df
+        res.update({"type": t, "label": label, "seconds": round(time.time() - t0, 1), **stats})
         out["sources"].append(res)
+        print(f"  {t:18} -> {label:19} {res['nodes']:>9,} nodes, {res['content']:>8,} texts, "
+              f"{res['embedded_now']:>8,} embedded now ({res['seconds']}s)", flush=True)
+    # 2. structural relations stated by the records
+    env = Envelope("ingest-v1", run_id, "deterministic", "source_record")
+    out["relations"] = []
+    for rel, fl, tl, pairs in structural_edges(by_type, codes):
+        if not pairs:
+            continue
+        r = plat.assert_relations(rel, fl, tl, pairs, env)
+        out["relations"].append({"relation": rel, "from": fl, "to": tl, **r})
+        print(f"  relation {rel:26} {fl} -> {tl}: {r['edges']:,} edges", flush=True)
     out["graph_nodes"] = plat.graph.count()
     out["content_entries"] = plat.content.count()
     out["journal"] = plat.journal.stats()
@@ -137,9 +196,10 @@ def load(run_dir: str, content_scope: str = "problem", run_id: Optional[str] = N
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir")
-    ap.add_argument("--content-scope", choices=["problem", "all", "none"], default="problem")
+    ap.add_argument("--profile", default=None)
+    ap.add_argument("--content-scope", choices=["problem", "all", "none"], default=None)
     a = ap.parse_args(argv)
-    print(json.dumps(load(a.run_dir, a.content_scope), indent=2))
+    print(json.dumps(load(a.run_dir, a.content_scope, profile_path=a.profile), indent=2, default=str))
     return 0
 
 

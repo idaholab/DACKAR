@@ -42,8 +42,14 @@ ID_HASH_LEN = 16
 
 
 # --------------------------------------------------------------------------------------- reading
-def read_table(path: str, columns: Optional[List[str]] = None) -> pd.DataFrame:
+def read_table(path: str, columns: Optional[List[str]] = None, sheets: Optional[str] = None) -> pd.DataFrame:
+    """One table from a file. ``sheets='all'`` reads every sheet of a workbook into one table, with
+    the sheet name in a ``sheet`` column (a workbook can hold one sheet per year)."""
     p = path.lower()
+    if sheets == "all" and p.endswith((".xlsx", ".xls")):
+        book = pd.read_excel(path, sheet_name=None, dtype=str)
+        frames = [df.assign(sheet=str(name)) for name, df in book.items()]
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if p.endswith(".parquet"):
         return pd.read_parquet(path, columns=columns)
     if p.endswith(".csv"):
@@ -66,20 +72,25 @@ def normalize(df: pd.DataFrame, rules: Dict[str, Any], stats: Dict[str, int]) ->
     for c in _as_list(rules.get("strip")):
         s = df[c].astype("string")
         stripped = s.str.strip()
-        stats[f"stripped {c}"] = int((s.notna() & (s != stripped)).sum())
+        stats[f"stripped {c}"] = stats.get(f"stripped {c}", 0) + int((s.notna() & (s != stripped)).sum())
         df[c] = stripped
     flags = rules.get("flags") or {}
     fmap = {str(k): v for k, v in (flags.get("values") or {}).items()}
     for c in _as_list(flags.get("columns")):
         s = df[c].astype("string").str.strip()
         known = s.isin(list(fmap))
-        stats[f"flag {c}: mapped"] = int(known.sum())
-        stats[f"flag {c}: unknown value"] = int((s.notna() & ~known).sum())
+        stats[f"flag {c}: mapped"] = stats.get(f"flag {c}: mapped", 0) + int(known.sum())
+        stats[f"flag {c}: unknown value"] = stats.get(f"flag {c}: unknown value", 0) + int((s.notna() & ~known).sum())
         df[c] = s.map(fmap).astype("boolean")
+    # a flag set when a column's value is in a list (for example: the system codes of one system)
+    for flag, spec in (rules.get("member_flags") or {}).items():
+        vals = df[spec["column"]].astype("string").str.strip()
+        df[flag] = vals.isin([str(v) for v in spec["values"]]).astype("boolean")
+        stats[f"member flag {flag}"] = stats.get(f"member flag {flag}", 0) + int(df[flag].sum())
     for c, vmap in (rules.get("values") or {}).items():
         s = df[c].astype("string").str.strip()
         vmap = {str(k): str(v) for k, v in vmap.items()}
-        stats[f"recoded {c}"] = int(s.isin(list(vmap)).sum())
+        stats[f"recoded {c}"] = stats.get(f"recoded {c}", 0) + int(s.isin(list(vmap)).sum())
         df[c] = s.map(lambda x: vmap.get(x, x) if x is not pd.NA else x)
     return df
 
@@ -125,10 +136,14 @@ def ingest_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[
 
     frames = []
     for path in files:
-        raw = read_table(path)
+        raw = read_table(path, sheets=src.get("sheets"))
         raw = raw[[c for c in raw.columns if c not in ignored]]
         name = os.path.basename(path)
-        rep["files"].append({"file": name, "rows": int(len(raw))})
+        # rows empty in every column (a spreadsheet export can carry thousands at its end) are not
+        # records: they are dropped and counted, never minted
+        empty = raw.astype("string").apply(lambda c: c.str.strip()).replace("", pd.NA).isna().all(axis=1)
+        rep["files"].append({"file": name, "rows": int(len(raw)), "empty_rows_dropped": int(empty.sum())})
+        raw = raw[~empty]
         raw = normalize(raw, src.get("normalize") or {}, rep["fixes"])
 
         out = pd.DataFrame(index=raw.index)
@@ -147,13 +162,14 @@ def ingest_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[
         for a in attrs:
             out[f"attr.{a}"] = raw[a]
         out["source_file"] = name
-        out["source_row"] = raw.index.astype("int64")
+        out["source_row"] = raw.index.astype("int64")             # the row in the raw file, kept after drops
         # the identity hash covers every non-ignored source column (contract: hash_fields [all])
         out["_row_hash"] = _hash(raw, 40)
         frames.append(out)
     df = pd.concat(frames, ignore_index=True)
     n = len(df)
     rep["rows"] = int(n)
+    rep["empty_rows_dropped"] = int(sum(f["empty_rows_dropped"] for f in rep["files"]))
 
     # dates
     for fld, f in spec.get("fields", {}).items():
@@ -187,9 +203,14 @@ def ingest_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[
         key = sid
         if dup.any() or sid.isna().any():
             # the gate never writes on a guess: duplicated or missing record numbers are reported
-            # and the row hash disambiguates, so no record overwrites another
+            # and the row hash disambiguates, so no record overwrites another. Rows identical in
+            # every column (a history export can repeat a row) also share a hash, so row order is
+            # the final tiebreak, as for records without a number.
             key = sid.fillna("") + "#" + df["_row_hash"].str[:8]
+            occ = key.groupby(key).cumcount()
+            key = key.where(occ == 0, key + "-" + (occ + 1).astype(str))
             key = key.where(dup | sid.isna(), sid)
+            rep["identity"]["identical_rows_tiebroken"] = int(((occ > 0) & (dup | sid.isna())).sum())
     else:
         rule = ident.get("rule", "content_hash")
         if rule == "fields":
@@ -274,7 +295,8 @@ def summary(full: Dict[str, Any]) -> str:
             lines.append(f"  SKIPPED {r['type']:18} {r['file']}: {r['skipped']}")
             continue
         state = "OK  " if not r["expected_mismatches"] else "DIFF"
-        lines.append(f"  {state} {r['type']:18} {r['rows']:>9,} rows -> {r['canonical_ids']:,} ids  ({r['seconds']}s)  {r['output']}")
+        drop = f", {r['empty_rows_dropped']:,} empty rows dropped" if r.get("empty_rows_dropped") else ""
+        lines.append(f"  {state} {r['type']:18} {r['rows']:>9,} rows -> {r['canonical_ids']:,} ids{drop}  ({r['seconds']}s)  {r['output']}")
         if "text" in r:
             lines.append(f"       text: {r['text']['distinct']:,} distinct, {r['text']['empty']:,} empty"
                          + (f"; distinct by site {r['text'].get('distinct_by_site')}" if r['text'].get('distinct_by_site') else ""))

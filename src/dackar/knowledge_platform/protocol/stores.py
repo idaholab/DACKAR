@@ -250,8 +250,12 @@ class ChromaContent:
         return len(by_id)
 
     def get(self, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
-        got = self.col.get(ids=list(ids), include=["documents", "metadatas"])
-        return {i: {"text": d, "meta": m} for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
+        """Entries by id, in batches: chromadb's store caps the ids in one query (SQLite variables)."""
+        ids, out = list(ids), {}
+        for s in range(0, len(ids), self.MAX_BATCH):
+            got = self.col.get(ids=ids[s:s + self.MAX_BATCH], include=["documents", "metadatas"])
+            out.update({i: {"text": d, "meta": m} for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])})
+        return out
 
     def count(self) -> int:
         return self.col.count()

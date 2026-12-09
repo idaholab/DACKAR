@@ -520,6 +520,8 @@ Each enhancement lands as its own small change with tests, on a branch, after th
    **Done 2026-12-07**: every section matches except the issue lists, which now carry
    model-drafted names (marked as drafts) and await review.
 6. **CWS path:** A5 with the master, A13 to A15, the CWS panels. Check: acceptance tests 2 and 3.
+   **Phases 1 to 3 done for CWS 2026-12-09:** all 11 sources (40 files) checked, ingested and loaded into
+   their own Neo4j database, with every structural relation resolved.
 
 ## 15. Progress on the eSOMS test case (to 2026-12-09)
 
@@ -557,5 +559,18 @@ proprietary data. In neutral terms:
 - **An upsert never removes a property.** A node rewritten by one method keeps properties another method
   set, so a decision that removes a value (an exclusion clearing a draft name) must write the removal
   explicitly. A10 does this, and records the exclusion on the node with the reviewer's reason.
-- **Long runs need the machine awake** (`caffeinate -i`), and very long uptimes can fill swap; large
-  steps run as separate processes.
+- **A second plant tests the contract, not just the code.** CWS brought what eSOMS did not have: one file
+  per unit, a workbook with one sheet per year, a full export and a filtered subset of the same logs,
+  record numbers that repeat in a history export, thousands of blank trailing rows, plant codes to map
+  onto the schemas' lists, and structural relations. Each became a general rule (`sheets: all`,
+  `member_flags`, blank-row dropping, an identical-row tiebreak, profile code maps, one node per tag).
+- **Write one relation in one call.** `assert_relations` replaces a producer's earlier edges of a
+  relation, so writing a relation from two files in two calls made the second delete the first. The
+  load now pools every relation's edges first.
+- **Records missing a required field are set aside, not forced.** A log entry with no date stays in the
+  ingest records and is counted, but is not written to the graph.
+- **One process per local Chroma store.** Opening a store from a second process while the load writes
+  it fails inside Chroma. Progress is checked through the journal.
+- **Long runs need the machine awake.** In this environment `caffeinate -i` is itself killed on start
+  (signal 9, like an out-of-memory kill), which was first misread as memory pressure. Long runs go
+  without it and rely on the journal to resume after a sleep.

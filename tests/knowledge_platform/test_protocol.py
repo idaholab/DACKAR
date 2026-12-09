@@ -211,3 +211,12 @@ def test_chroma_collection_is_cosine_and_refuses_another_model(tmp_path):
     assert ChromaContent(str(tmp_path / "chroma"), "test_col", embed_model="model-a").count() == 1
     with pytest.raises(ValueError, match="holds model-a"):
         ChromaContent(str(tmp_path / "chroma"), "test_col", embed_model="model-b")
+
+
+def test_chroma_get_handles_more_ids_than_one_query_allows(tmp_path):
+    from dackar.knowledge_platform.protocol.stores import ChromaContent
+    c = ChromaContent(str(tmp_path / "chroma"), "test_col")
+    c.MAX_BATCH = 7                                            # force several batches
+    ids = [f"t{i}" for i in range(20)]
+    c.upsert(ids, ids, [{"label": "x"}] * 20, [[1.0, float(i)] for i in range(20)])
+    assert set(c.get(ids + ["missing"])) == set(ids)

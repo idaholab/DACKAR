@@ -48,8 +48,18 @@ def _expand(value: Optional[str], env: Dict[str, str]) -> Optional[str]:
     return _ENV_RE.sub(lambda m: env.get(m.group(1), m.group(0)), str(value))
 
 
-def read_header(path: str) -> List[str]:
-    """Column names of a CSV, Excel or Parquet file, without reading its rows."""
+def sheet_names(path: str) -> List[str]:
+    """Sheet names of an Excel workbook, without reading its rows."""
+    from openpyxl import load_workbook
+    wb = load_workbook(path, read_only=True)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
+def read_header(path: str, sheet: Optional[str] = None) -> List[str]:
+    """Column names of a CSV, Excel or Parquet file (an Excel sheet when named), without reading rows."""
     p = str(path).lower()
     if p.endswith(".parquet"):
         import pyarrow.parquet as pq
@@ -58,7 +68,7 @@ def read_header(path: str) -> List[str]:
     if p.endswith(".csv"):
         return list(pd.read_csv(path, nrows=0).columns)
     if p.endswith((".xlsx", ".xls")):
-        return list(pd.read_excel(path, nrows=0).columns)
+        return list(pd.read_excel(path, nrows=0, sheet_name=sheet or 0).columns)
     raise ValueError(f"unsupported format: {os.path.basename(path)}")
 
 
@@ -93,6 +103,9 @@ def _mapped_columns(src: Dict[str, Any]) -> List[str]:
     cols.extend(_as_list(norm.get("strip")))
     cols.extend(_as_list((norm.get("flags") or {}).get("columns")))
     cols.extend(_as_list(list((norm.get("values") or {}).keys())))
+    made = {"sheet"} | set((norm.get("member_flags") or {}).keys())     # added by ingest, not file columns
+    cols.extend(_as_list([f["column"] for f in (norm.get("member_flags") or {}).values()]))
+    cols = [c for c in cols if c not in made]
     return list(dict.fromkeys(cols))
 
 
@@ -152,14 +165,23 @@ def check_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[s
 
     want = _mapped_columns(src)
     ignored = set(_as_list(src.get("ignored")))
+    targets = []
     for path in res.files:
+        if src.get("sheets") == "all" and path.lower().endswith((".xlsx", ".xls")):
+            try:
+                targets += [(path, sh) for sh in sheet_names(path)]
+            except Exception as exc:  # noqa: BLE001
+                res.errors.append(f"{os.path.basename(path)}: cannot list sheets ({type(exc).__name__})")
+        else:
+            targets.append((path, None))
+    for path, sheet in targets:
         try:
-            header = read_header(path)
+            header = read_header(path, sheet)
         except Exception as exc:  # noqa: BLE001 — report the type only, never content
             res.errors.append(f"{os.path.basename(path)}: cannot read header ({type(exc).__name__})")
             continue
         hs = set(header)
-        name = os.path.basename(path)
+        name = os.path.basename(path) + (f" [{sheet}]" if sheet else "")
         for c in want:
             if c not in hs:
                 res.errors.append(f"{name}: column '{c}' not found")
@@ -167,7 +189,8 @@ def check_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[s
         for c in hash_fields:
             if c != "all" and c not in mapped and c not in hs:
                 res.errors.append(f"{name}: identity field '{c}' is neither a mapped field nor a column")
-        undescribed = [c for c in header if c not in set(want) | ignored]
+        undescribed = [c for c in header if c not in set(want) | ignored | {"sheet"}]
+        want = [c for c in want if c not in set((src.get("normalize") or {}).get("member_flags") or {})]
         if undescribed:
             res.errors.append(f"{name}: {len(undescribed)} column(s) not described: {', '.join(undescribed)}")
     return res

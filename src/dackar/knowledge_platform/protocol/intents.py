@@ -108,6 +108,12 @@ class Platform:
             raise GateError(f"node type '{label}' is not declared in the schemas")
         return spec
 
+    def required_fields(self, label: str) -> List[str]:
+        """The properties a node of this type must carry (the gate refuses a node without them)."""
+        spec = self._node_spec(label)
+        props = spec.get("node_properties") or spec.get("properties") or []
+        return [p["name"] for p in props if not p.get("optional", True)]
+
     def gate_nodes(self, label: str, rows: List[Dict[str, Any]]) -> None:
         spec = self._node_spec(label)
         props = spec.get("node_properties") or spec.get("properties") or []
