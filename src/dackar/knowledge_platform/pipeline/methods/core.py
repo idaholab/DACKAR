@@ -220,8 +220,124 @@ def _find_ids(text: str, mask_re, shapes, not_prefix, xref, skip_word) -> set:
     return out
 
 
+def _equipment_list(ctx: Context) -> pd.DataFrame:
+    """The plant's equipment list (canonical records of type equipment_master), one row per tag."""
+    frames = [ctx.records[t] for t in ("equipment_master",) if t in ctx.records]
+    if not frames:
+        return pd.DataFrame(columns=["source_id", "name"])
+    eq = pd.concat(frames, ignore_index=True)
+    return eq[~eq["source_id"].duplicated()]
+
+
+def _a5_list_match(ctx: Context, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Equipment by list match: a record's short equipment codes, read together with the record's system
+    code, are looked up in the equipment list (a tag is ``<system>-<code>``). The same short code means
+    different equipment in different systems, so a code alone is never matched. Basis ``exact_id``."""
+    E = ctx.data["problem_units"]
+    df = ctx.frame(LOG)
+    sys_col, sep = cfg["system_attribute"], cfg.get("tag_separator", "-")
+    word = re.compile(cfg.get("code_pattern", r"\b([a-z]{1,4}\d{1,3}[a-z]?)\b"))
+    eq = _equipment_list(ctx)
+    tags = eq["source_id"].astype(str)
+    codes_by_sys: Dict[str, Dict[str, str]] = {}
+    for t, name in zip(tags, eq["name"].astype(str)):
+        if sep in t:
+            sy, code = t.split(sep, 1)
+            codes_by_sys.setdefault(sy.lower(), {})[code.lower()] = t
+    names = dict(zip(tags, eq["name"].astype(str)))
+    # scope: "problem" links only the problem entries (A3); "all" links every log entry, for plants whose
+    # equipment history lives mostly in routine entries (starts, swaps, inspections)
+    if cfg.get("scope", "problem") == "all":
+        sub = df[df["has_text"]]
+    else:
+        keep = set(zip(E["site"], E["text"]))
+        sub = df[pd.Series([(s, t) in keep for s, t in zip(df["site"], df["text"])], index=df.index)]
+    links = []                                             # (record id, tag, text_hash, site, text)
+    for rid, t, sy, h, site in zip(sub["canonical_id"], sub["text"].str.lower(), sub[f"attr.{sys_col}"].astype(str).str.strip(),
+                                   sub["text_hash"], sub["site"]):
+        codes = codes_by_sys.get(sy.lower())
+        if not codes:
+            continue
+        for w in set(word.findall(t)):
+            if w in codes:
+                links.append((rid, codes[w], h, site))
+    L = pd.DataFrame(links, columns=["record", "tag", "text_hash", "site"])
+    ctx.data["equipment_links"] = L
+    # other text types (work orders, condition reports) carry no system code, so they are linked only
+    # where they write the full listed tag (system-code, separator, code): an exact match
+    full_tags = sorted(tags.str.lower().unique(), key=len, reverse=True)
+    # a document may prefix the tag with a unit number ("1-12345-p1": unit 1), the per-unit form of the
+    # equipment master; the unit is kept on the link, the tag without it is the equipment
+    full_re = re.compile(r"(?<![\w-])(?:(\d)-)?(" + "|".join(map(re.escape, full_tags)) + r")(?![\w-])") if full_tags else None
+    lower_to_tag = {t.lower(): t for t in tags}
+    doc_links = {}
+    for t_, label in (("work_order", "work_order"), ("condition_report", "condition_report")):
+        if t_ not in ctx.records or full_re is None:
+            continue
+        d = ctx.records[t_]
+        d = d[d["text"].notna()]
+        rows = [(rid, lower_to_tag[tag], unit or None)
+                for rid, txt in zip(d["canonical_id"], d["text"].astype(str).str.lower())
+                for unit, tag in set(full_re.findall(txt))]
+        doc_links[t_] = pd.DataFrame(rows, columns=["record", "tag", "unit"]).drop_duplicates(["record", "tag"])
+    ctx.data["document_equipment_links"] = doc_links
+    # recurring listed equipment, counted on distinct texts as on the eSOMS page
+    if cfg.get("scope", "problem") == "all":
+        E = units(ctx)                                     # every distinct (site, text), not only problems
+    unit_of = dict(zip(zip(E["site"], E["text_hash"]), E.index))
+    month = E["dates"].map(lambda d: {(x.year, x.month) for x in pd.to_datetime(d)})
+    recurring: Dict[str, List[Dict[str, Any]]] = {}
+    for s, Ls in L.groupby("site"):
+        rows = []
+        for tag, g in Ls.groupby("tag"):
+            docs = sorted({unit_of[(s, h)] for h in g["text_hash"] if (s, h) in unit_of})
+            if not docs:
+                continue
+            months = set().union(*month.loc[docs])
+            if len(docs) >= int(cfg["min_entries"]) and len(months) >= int(cfg["min_months"]):
+                days = sorted({x for d in E.loc[docs, "dates"] for x in d})
+                ends = E.loc[docs].sort_values("first").index[[0, -1]].unique()
+                rows.append({"tag": tag, "entries": len(docs), "months": len(months),
+                             "first": f"{pd.Timestamp(days[0]):%b %Y}", "last": f"{pd.Timestamp(days[-1]):%b %Y}",
+                             "description": names.get(tag, ""), "failures": _failure_terms(ctx, docs),
+                             "monitored": bool(E.loc[docs, "monitoring"].mean() >= 0.5) if "monitoring" in E else False,
+                             "samples": [{"date": f"{E.at[i, 'first']:%Y-%m-%d}", "text_hash": E.at[i, "text_hash"]}
+                                         for i in ends]})
+        rows.sort(key=lambda r: (-r["months"], -r["entries"]))
+        recurring[str(s)] = rows
+    units_with = L.groupby("site")["text_hash"].nunique()
+    out = {"mode": "list_match", "basis": "exact_id", "scope": cfg.get("scope", "problem"),
+           "units_by_site": {str(k): int(v) for k, v in E["site"].value_counts().items()},
+           "units_with_id_by_site": {str(k): int(units_with.get(k, 0)) for k in E["site"].unique()},
+           "list_units_by_site": {str(k): 0 for k in E["site"].unique()},
+           "recurring_ids_by_site": {k: len(v) for k, v in recurring.items()},
+           "records_linked": int(L["record"].nunique()), "links": int(len(L)), "tags_linked": int(L["tag"].nunique()),
+           "documents_linked": {k: int(v["record"].nunique()) for k, v in doc_links.items()},
+           "top": {k: v[:15] for k, v in recurring.items()}}
+    if ctx.platform is not None and len(L):
+        from ...protocol import Envelope
+        from ..nodes import element_id
+        env = Envelope(A5_equipment_ids.producer + "-list", ctx.run_id, "deterministic", "exact_id")
+        st = eq["canonical_id"].astype(str).str.split(":").str[0]            # the element nodes' namespace
+        ns = dict(zip(tags, st))
+        pairs = list({(r, element_id(ns[t], t)) for r, t in zip(L["record"], L["tag"])})
+        refs = dict(zip(L["record"], L["text_hash"]))
+        out["graph"] = ctx.platform.assert_relations("mentions_element", "log_entry", "element_usage", pairs, env,
+                                                     content_ref=refs)
+        # documents: the schemas declare work_order targets_element and condition_report mentions
+        for t_, rel in (("work_order", "targets_element"), ("condition_report", "mentions")):
+            dl = doc_links.get(t_)
+            if dl is not None and len(dl):
+                dp = [(r, element_id(ns[t], t), {"unit": u} if isinstance(u, str) else {})
+                      for r, t, u in zip(dl["record"], dl["tag"], dl["unit"])]
+                out["graph"][t_] = ctx.platform.assert_relations(rel, t_, "element_usage", dp, env)
+    return out
+
+
 def _a5(ctx: Context) -> Dict[str, Any]:
     p, cfg = ctx.profile, ctx.profile["equipment_ids"]
+    if cfg.get("mode") == "list_match":
+        return _a5_list_match(ctx, cfg)
     E = ctx.data["problem_units"]
     mask_re = re.compile(p.re("date").pattern + "|" + p.re("time").pattern)
     shapes = [re.compile(s) for s in cfg["shapes"]]

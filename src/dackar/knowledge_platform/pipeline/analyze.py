@@ -34,15 +34,20 @@ SKIP_COLS = {"author"}
 def load_records(run_dir: str) -> dict:
     import pyarrow.parquet as pq
     rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json")))
-    out = {}
+    parts: dict = {}
     for s in rep["sources"]:
         if "output" in s:
             path = os.path.join(run_dir, "ingest", s["output"])
             cols = [c for c in pq.ParquetFile(path).schema_arrow.names if c not in SKIP_COLS]
-            df = pd.read_parquet(path, columns=cols)
-            for c in CATEGORY_COLS & set(df.columns):
-                df[c] = df[c].astype("category")
-            out[s["type"]] = df
+            parts.setdefault(s["type"], []).append(pd.read_parquet(path, columns=cols))
+    # a plant can have several sources of one type (an equipment list plus model-only nodes; two
+    # topology files): they are concatenated, never one replacing another
+    out = {}
+    for t, frames in parts.items():
+        df = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+        for c in CATEGORY_COLS & set(df.columns):
+            df[c] = df[c].astype("category")
+        out[t] = df
     return out
 
 
