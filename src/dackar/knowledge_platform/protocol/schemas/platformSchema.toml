@@ -1,0 +1,100 @@
+# Platform node and relation types needed by the plant-dashboard workflow that the curated DACKAR
+# schemas (knowledge_graph/schemas/) do not have yet.
+#
+# PROPOSAL, kept with the platform until reviewed. To join the curated set it moves to
+# knowledge_graph/schemas/ on a branch off main, where it also gains the bfo_category tag that MR#85
+# added to every curated node (this branch predates that change).
+#
+# Grounded in: contract.yaml schema_gaps, and cross_project_analysis.md §2f rules 1 (provisional
+# equipment) and 2 (derived concepts).
+
+title = "Knowledge Platform Schema (proposal)"
+version = "0.1"
+
+# ============================================================
+# NODE ENTITIES
+# ============================================================
+
+[node.log_entry]
+primary_key = "id"
+node_description = "One operator shift-log entry. Holds identity and metadata only; the entry text lives in Chroma, keyed by text_hash, so entries with the same text share one embedding."
+node_properties = [
+  { name = "id",          type = "string",   optional = false, description = "Canonical id minted at ingest, e.g. '<source_type>:operator_log:<hash>'." },
+  { name = "date",        type = "datetime", optional = false, description = "Shift date (the canonical date)." },
+  { name = "timestamp",   type = "datetime", optional = true,  description = "Entry time, when finer than the shift date." },
+  { name = "site",        type = "string",   optional = false, description = "Site or plant code." },
+  { name = "unit",        type = "string",   optional = true,  description = "Unit; absent means unknown, not 'no unit'." },
+  { name = "entry_type",  type = "string",   optional = true,  description = "Plant entry-type code." },
+  { name = "log_name",    type = "string",   optional = true,  description = "Which log the entry belongs to." },
+  { name = "shift",       type = "string",   optional = true,  description = "Shift code." },
+  { name = "position",    type = "string",   optional = true,  description = "Operator position." },
+  { name = "text_hash",   type = "string",   optional = false, description = "Hash of the entry text: the key of its Chroma record." },
+  { name = "source_file", type = "string",   optional = false, description = "Raw file the entry came from." },
+  { name = "source_row",  type = "integer",  optional = false, description = "Row in the raw file." }
+]
+
+[node.provisional_equipment]
+primary_key = "id"
+node_description = "Equipment known only from an ID written in free text (rule §2f-1). Merged into an element_usage, keeping its id and edges, when an equipment list or model with that ID is ingested."
+node_properties = [
+  { name = "id",          type = "string", optional = false, description = "Canonical id, e.g. 'plant:equipment:SITE:CV-12345'." },
+  { name = "tag",         type = "string", optional = false, description = "The ID as written." },
+  { name = "description", type = "string", optional = true,  description = "The description operators write next to the ID, most common form." },
+  { name = "status",      type = "enum",   optional = false, description = "Provisional until merged.", enum_values = ["provisional", "merged"] }
+]
+
+[node.issue_cluster]
+primary_key = "id"
+node_description = "A derived concept (rule §2f-2): log entries that describe the same recurring problem. Its id is minted from the producer and the sorted member ids."
+node_properties = [
+  { name = "id",       type = "string", optional = false, description = "Canonical id minted from producer and members." },
+  { name = "kind",     type = "enum",   optional = false, description = "Recurring problem or a condition under a monitoring plan.", enum_values = ["recurring_problem", "monitored_condition"] },
+  { name = "name",     type = "string", optional = true,  description = "Short name, drafted by a model or reviewed by a person (see name_basis)." },
+  { name = "name_basis", type = "enum", optional = true,  description = "How the name was set.", enum_values = ["model_asserted", "human_confirmed", "rule"] },
+  { name = "excluded",  type = "string", optional = true,  description = "Reason a reviewer left this issue off the page (it stays in the graph); empty when shown." },
+  { name = "members",  type = "integer", optional = false, description = "Number of member entries." },
+  { name = "months",   type = "integer", optional = true,  description = "Months with an occurrence." }
+]
+
+[node.work_order_thread]
+primary_key = "id"
+node_description = "A derived concept (rule §2f-2): log entries that cite the same work order at one site."
+node_properties = [
+  { name = "id",        type = "string",  optional = false, description = "Canonical id minted from producer and members." },
+  { name = "work_order", type = "string", optional = false, description = "The cited work-order number, normalized." },
+  { name = "members",   type = "integer", optional = false, description = "Number of member entries." }
+]
+
+# ============================================================
+# RELATIONS
+# ============================================================
+
+[relation.mentions_equipment]
+relation_description = "A log entry names a piece of equipment (found by tag shape, an alias, or an exact ID)."
+from_entity = "log_entry"
+to_entity = "provisional_equipment"
+
+[relation.mentions_element]
+relation_description = "A log entry names an installed element from the equipment list or model."
+from_entity = "log_entry"
+to_entity = "element_usage"
+
+[relation.merged_into]
+relation_description = "A provisional equipment node was merged into a listed element (rule §2f-1)."
+from_entity = "provisional_equipment"
+to_entity = "element_usage"
+
+[relation.member_of_issue]
+relation_description = "A log entry belongs to a recurring-issue cluster."
+from_entity = "log_entry"
+to_entity = "issue_cluster"
+
+[relation.member_of_thread]
+relation_description = "A log entry belongs to a work-order thread."
+from_entity = "log_entry"
+to_entity = "work_order_thread"
+
+[relation.similar_to]
+relation_description = "Two log entries mean the same thing (embedding similarity); carries the score."
+from_entity = "log_entry"
+to_entity = "log_entry"

@@ -1,0 +1,150 @@
+"""Methods that need the plant's structure (equipment list, topology, monitored variables, anomalies):
+A13 corroboration and A14 network. Both read the ingested structural records and the equipment links
+that A5 found (``ctx.data``), so they run analysis-only; findings hold counts and ids, no text.
+
+- **A13 corroboration:** for each sensor anomaly, the chain anomaly to monitored variable to the
+  equipment it monitors, and then the records about that equipment, or its direct topology
+  neighbours, dated within a window around the anomaly (log entries, work orders, condition reports).
+  A plant-level outage of the same system in the window is counted too. An anomaly with such records
+  is "corroborated": the records say something happened to that equipment at that time.
+- **A14 network:** the topology as a graph. Hubs (most connections), and for each hub how many records
+  name it or its neighbours. Records anchor the structure in what was actually logged.
+"""
+from __future__ import annotations
+
+import collections
+from typing import Any, Dict, List
+
+import pandas as pd
+
+from ..runner import Context, Method
+
+
+def _tag_of(element_ids: pd.Series) -> pd.Series:
+    return element_ids.astype(str).str.split(":").str[-1]
+
+
+def _topology(ctx: Context) -> Dict[str, set]:
+    """Undirected neighbours per tag, from every topology_edge record."""
+    nb: Dict[str, set] = collections.defaultdict(set)
+    if "topology_edge" in ctx.records:
+        for a, b in zip(ctx.records["topology_edge"]["from_id"].astype(str), ctx.records["topology_edge"]["to_id"].astype(str)):
+            if a != b:
+                nb[a].add(b)
+                nb[b].add(a)
+    return nb
+
+
+def _record_dates(ctx: Context) -> Dict[str, pd.Series]:
+    """record id -> date, per text type."""
+    out = {}
+    for t in ("operator_log", "work_order", "condition_report"):
+        if t in ctx.records:
+            d = ctx.records[t]
+            out[t] = pd.Series(pd.to_datetime(d["date"]).values, index=d["canonical_id"])
+    return out
+
+
+def _links_by_tag(ctx: Context) -> Dict[str, Dict[str, set]]:
+    """tag -> {type: record ids}, from A5's links (log entries, work orders, condition reports)."""
+    by: Dict[str, Dict[str, set]] = collections.defaultdict(lambda: collections.defaultdict(set))
+    L = ctx.data.get("equipment_links")
+    if L is not None:
+        for r, t in zip(L["record"], L["tag"]):
+            by[t]["operator_log"].add(r)
+    for t_, dl in (ctx.data.get("document_equipment_links") or {}).items():
+        for r, t in zip(dl["record"], dl["tag"]):
+            by[t][t_].add(r)
+    return by
+
+
+# ======================================================================== A13 corroboration
+def _a13(ctx: Context) -> Dict[str, Any]:
+    cfg = ctx.profile.get("corroboration") or {}
+    before, after = pd.Timedelta(days=int(cfg.get("days_before", 7))), pd.Timedelta(days=int(cfg.get("days_after", 7)))
+    an = ctx.records["sensor_anomaly"].copy()
+    an["start"] = pd.to_datetime(an["date"])
+    an["stop"] = pd.to_datetime(an["end"]) if "end" in an else an["start"]
+    mv = ctx.records["monitored_variable"]
+    var_eq = mv.groupby(mv["source_id"].astype(str))["equipment_ref"].agg(lambda x: sorted(set(x.dropna().astype(str))))
+    nb = _topology(ctx)
+    by_tag = _links_by_tag(ctx)
+    dates = _record_dates(ctx)
+    outages = None
+    if "outage_report" in ctx.records and cfg.get("outage_system_code"):
+        o = ctx.records["outage_report"]
+        o = o[o["attr.SYSTEM CODE"].astype(str).str.strip() == str(cfg["outage_system_code"])]
+        outages = pd.DataFrame({"start": pd.to_datetime(o["date"]), "stop": pd.to_datetime(o["end_date"])})
+    rows = []
+    for a in an.itertuples():
+        eqs = var_eq.get(str(a.variable), [])
+        scope = set(eqs) | {n for e in eqs for n in nb.get(e, ())}
+        lo, hi = a.start - before, a.stop + after
+
+        def in_window(tags):
+            out = {}
+            for t, ser in dates.items():
+                ids = {r for e in tags for r in by_tag.get(e, {}).get(t, ())}
+                if ids:
+                    ds = ser.reindex(list(ids))
+                    hit = ds[(ds >= lo) & (ds <= hi)]
+                    if len(hit):
+                        out[t] = sorted(hit.index)
+            return out
+        found = in_window(set(eqs))                       # records about the monitored equipment itself
+        near = in_window(scope - set(eqs))                # records about its direct topology neighbours only
+        n_out = int(((outages["start"] <= hi) & (outages["stop"].fillna(outages["start"]) >= lo)).sum()) if outages is not None else 0
+        rows.append({"anomaly": a.canonical_id, "variable": str(a.variable), "start": f"{a.start:%Y-%m-%d}",
+                     "equipment": eqs, "neighbours": len(scope) - len(eqs),
+                     "records": {t: len(v) for t, v in found.items()}, "record_ids": found,
+                     "neighbour_records": {t: len(v) for t, v in near.items()}, "outages": n_out,
+                     "corroborated": bool(found), "neighbour_only": bool(near) and not found})
+    ctx.data["corroboration"] = rows
+    n = len(rows)
+    by_var = collections.Counter(r["variable"] for r in rows)
+    corr_by_var = collections.Counter(r["variable"] for r in rows if r["corroborated"])
+    return {"anomalies": n, "with_equipment": sum(1 for r in rows if r["equipment"]),
+            "corroborated": sum(r["corroborated"] for r in rows),
+            "neighbour_only": sum(r["neighbour_only"] for r in rows),
+            "with_outage": sum(1 for r in rows if r["outages"]),
+            "window_days": [int(cfg.get("days_before", 7)), int(cfg.get("days_after", 7))],
+            "by_variable": [{"variable": v, "anomalies": by_var[v], "corroborated": corr_by_var[v],
+                             "neighbour_only": sum(1 for r in rows if r["variable"] == v and r["neighbour_only"]),
+                             "equipment": var_eq.get(v, [])} for v in sorted(by_var, key=lambda v: -by_var[v])],
+            "chains": [{**{k: r[k] for k in ("anomaly", "variable", "start", "equipment", "neighbours", "records",
+                                              "neighbour_records", "outages")},
+                        "sample_records": {t: v[:2] for t, v in r["record_ids"].items()}}
+                       for r in rows if r["corroborated"]][:40]}
+
+
+A13_corroboration = Method("A13", "corroboration", "corroborate-v1",
+                           ["type:sensor_anomaly", "type:monitored_variable", "type:topology_edge", "method:A5"],
+                           ["corroboration"], _a13)
+
+
+# =============================================================================== A14 network
+def _a14(ctx: Context) -> Dict[str, Any]:
+    nb = _topology(ctx)
+    by_tag = _links_by_tag(ctx)
+    names = {}
+    if "equipment_master" in ctx.records:
+        eq = ctx.records["equipment_master"]
+        names = dict(zip(eq["source_id"].astype(str), eq["name"].astype(str)))
+    systems = set(ctx.records["system"]["source_id"].astype(str)) if "system" in ctx.records else set()
+    # hubs among equipment: systems are containers, so their degree says little about the network
+    deg = {t: len(v) for t, v in nb.items() if t not in systems}
+    own_n = {t: sum(len(by_tag.get(t, {}).get(k, ())) for k in ("operator_log", "work_order", "condition_report")) for t in deg}
+    hubs = []
+    # ranked by the records about the equipment itself: a model-only node with many connections but no
+    # record of its own says little about what happened in the plant
+    for t in sorted(deg, key=lambda t: (-own_n[t], -deg[t]))[:20]:
+        near = {t} | nb[t]
+        recs = {k: len({r for e in near for r in by_tag.get(e, {}).get(k, ())}) for k in ("operator_log", "work_order", "condition_report")}
+        own = {k: len(by_tag.get(t, {}).get(k, ())) for k in ("operator_log", "work_order", "condition_report")}
+        hubs.append({"tag": t, "name": names.get(t, ""), "degree": deg[t], "records_own": own, "records_with_neighbours": recs})
+    linked = {t for t, d in by_tag.items() if any(d.values())}
+    return {"nodes": len(nb), "edges": sum(len(v) for v in nb.values()) // 2,
+            "equipment_with_records": len(linked), "hubs": hubs}
+
+
+A14_network = Method("A14", "network", "network-v1", ["type:topology_edge", "method:A5"], ["network"], _a14)
