@@ -42,11 +42,9 @@ th{color:var(--muted);font-weight:600} td.num,th.num{text-align:right;font-famil
 .bar .v{width:70px;text-align:right;font-family:var(--mono)}
 footer{margin-top:34px;padding-top:14px;border-top:1px solid var(--line);color:var(--faint);font-size:12px}
 </style></head><body><div class="wrap">
-<header><div class="eyebrow">DACKAR · eSOMS operator logs</div>
-<h1>Operator Log Readout: What the Logs Already Show</h1>
-<div class="sub">An analysis of the operator shift logs alone: how each plant logs, how the logs connect to work orders,
-problems that keep coming back, and one worked example of an issue the logs flagged for years.
-<b>This is not a root-cause analysis</b>: it shows what the record says, for engineers to review.</div></header>
+<header><div class="eyebrow" id="eyebrow"></div>
+<h1 id="h1"></h1>
+<div class="sub" id="sub"></div></header>
 
 <div class="headline"><div class="lead" id="lead"></div>
 <div class="note" id="leadnote"></div><div class="chips" id="chips"></div></div>
@@ -74,6 +72,19 @@ problems that keep coming back, and one worked example of an issue the logs flag
 <span><i style="background:var(--good)"></i>repair / out-of-service work</span></div>
 <svg id="hachart" width="100%" height="190" role="img" aria-label="Alert entries per quarter"></svg>
 <div id="hasamples"></div><div class="hint" id="hanote"></div></div></section><!--/panel:worked_example-->
+
+<!--panel:equipment_history--><section><div class="sec-h"><span class="tag">E</span><h2>Equipment that keeps coming back in the records</h2>
+<div class="desc" id="ehdesc"></div></div>
+<div class="tabs" id="tabsE"></div><div class="panel"><div id="ehtab"></div><div class="hint" id="ehnote"></div></div></section><!--/panel:equipment_history-->
+
+<!--panel:corroboration--><section><div class="sec-h"><span class="tag">C</span><h2>Sensor anomalies the records back up</h2>
+<div class="desc" id="crdesc"></div></div>
+<div class="grid2"><div class="panel"><div id="crbars"></div></div><div class="panel"><div id="crchains"></div></div></div>
+<div class="hint" id="crnote"></div></section><!--/panel:corroboration-->
+
+<!--panel:network--><section><div class="sec-h"><span class="tag">N</span><h2>Where the system's connections and its records meet</h2>
+<div class="desc" id="nwdesc"></div></div>
+<div class="panel"><table id="nwtab"></table><div class="hint" id="nwnote"></div></div></section><!--/panel:network-->
 
 <!--panel:recurring--><section><div class="sec-h"><span class="tag">4</span><h2>Problems that keep coming back</h2>
 <div class="desc" id="hbdesc"></div></div>
@@ -113,33 +124,22 @@ const pct = n => (n == null ? "–" : (Math.round(n * 10) / 10).toFixed(1) + "%"
 const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const SITES = D.sites, SN = s => D.site_names[s] || s;
 const SC = ["var(--s0)", "var(--s1)"];
-const H = D.headline, A = D.hookA, B = D.hookB;
-
-$("lead").innerHTML = `<b>${fmt(H.entries)}</b> operator log entries from <b>${H.sites}</b> plants (${H.year_first}–${H.year_last}) cite
-  <b>${fmt(H.work_orders)}</b> distinct work orders. Read together, they show problems that keep coming back,
-  and conditions watched for years.`;
-const CV = D.coverage;
-$("leadnote").innerHTML = `Only ${fmt(H.distinct)} entries (${Math.round(100*H.distinct/H.entries)}%) are distinct text; the rest are repeated
-  lines such as entries rolled forward from shift to shift. The problem lists (sections 4 and 5) look at the
-  ${fmt(CV.recurrence)} distinct entries that report a problem: see <a href="#coverage" style="color:#9fd0ff">what each section covers</a>.`;
-[[fmt(H.entries), "log entries"], [fmt(H.distinct), "distinct entries"], [fmt(H.work_orders), "work orders cited"],
- [fmt(SITES.reduce((a, s) => a + B.stats[s].recurring, 0)), "recurring problems"],
- [fmt(SITES.reduce((a, s) => a + B.stats[s].monitored, 0)), "monitored conditions"]]
- .forEach(([n, k]) => $("chips").insertAdjacentHTML("beforeend", `<div class="chip"><div class="n">${n}</div><div class="k">${k}</div></div>`));
+const H = D.headline || {}, A = D.hookA, B = D.hookB, T = D.text || {};
+$("eyebrow").innerHTML = T.eyebrow || ""; $("h1").innerHTML = T.h1 || ""; $("sub").innerHTML = T.sub || "";
+$("lead").innerHTML = T.lead || "";
+const CV = D.coverage || {};
+$("leadnote").innerHTML = (T.leadnote || "") + ` See <a href="#coverage" style="color:#9fd0ff">what each section covers</a>.`;
+(D.chips || []).forEach(([n, k]) => $("chips").insertAdjacentHTML("beforeend", `<div class="chip"><div class="n">${n}</div><div class="k">${k}</div></div>`));
 
 /*panel:coverage*/
-// ---- 0. coverage
-[["Sections 1 and 2: counts, logging practice, work-order citations", CV.all, "every log entry"],
- ["Section 3: work-order threads (worked example)", CV.wo_texts, "distinct entries that cite a work order"],
- ["Sections 4 to 7: problems, equipment, causes", CV.recurrence, "distinct entries that report a problem"]]
- .forEach(([l, n, what]) => $("cov").insertAdjacentHTML("beforeend",
-   `<div class="bar"><span class="l" style="width:330px">${l}</span><span class="t"><span style="width:${Math.max(0.6, 100*n/CV.all)}%;background:var(--accent2)"></span></span>
-    <span class="v" style="width:220px">${fmt(n)} ${what} (${(100*n/CV.all).toFixed(1)}%)</span></div>`));
-if ((D.panels_skipped || []).length) $("cov").insertAdjacentHTML("beforeend", `<div class="hint">Not shown, because the analysis they need did not run:
-  ${D.panels_skipped.map(p => `${esc(p.panel.replace(/_/g, " "))} (needs ${p.missing.join(", ")})`).join("; ")}.</div>`);
-$("covnote").innerHTML = `The problem lists read ${(100*CV.recurrence/CV.all).toFixed(1)}% of all entries on purpose: the rest are routine status lines
-  (Tech Spec / LCO records, equipment placed in or out of service, completed tests, shift turnover) or exact repeats of the same line.
-  An entry is read for recurrence only if it contains a problem word (trip, failed, leak, vibration, alert, erratic, unexpected, would not, ...).`;
+// ---- coverage: what each part of the page reads (rows from the builder)
+(D.coverage_rows || []).forEach(([l, n, what]) => $("cov").insertAdjacentHTML("beforeend",
+   `<div class="bar"><span class="l" style="width:330px">${esc(l)}</span><span class="t"><span style="width:${Math.max(0.6, 100*n/CV.all)}%;background:var(--accent2)"></span></span>
+    <span class="v" style="width:220px">${fmt(n)} ${esc(what)} (${(100*n/CV.all).toFixed(1)}%)</span></div>`));
+if ((D.panels_skipped || []).length) $("cov").insertAdjacentHTML("beforeend", `<div class="hint">Not shown, because the analysis they need did not run
+  for this plant: ${D.panels_skipped.map(p => esc(p.panel.replace(/_/g, " "))).join(", ")}.</div>`);
+$("covnote").innerHTML = CV.recurrence ? `The problem lists read ${(100*CV.recurrence/CV.all).toFixed(1)}% of all entries on purpose: the rest are routine
+  status lines or exact repeats. An entry is read for recurrence only if it contains a problem word (trip, failed, leak, vibration, erratic, would not, ...).` : "";
 /*/panel:coverage*/
 
 /*panel:practice*/
@@ -201,6 +201,74 @@ $("hanote").innerHTML = `Found by grouping entries that cite the same work order
   or failure entry; ${fmt(A.n_event_first)} of them start with the event, and ${fmt(A.n_precursor)} have earlier, non-routine entries).
   The logs show <i>that</i> the meter kept alerting; the work-order record would show <i>what</i> was found and whether the repair held.`;
 /*/panel:worked_example*/
+
+/*panel:equipment_history*/
+// ---- equipment history (list match)
+(function () {
+  const E = D.equipment_history; const docs = E.documents_by_tag || {};
+  const dl = E.documents_linked || {};
+  $("ehdesc").innerHTML = `Components from the plant's equipment list, as the records name them: ${fmt(E.records_linked)} log entries name
+    ${fmt(E.tags_linked)} listed components${dl.work_order ? `, and ${fmt(dl.work_order)} work orders and ${fmt(dl.condition_report || 0)} condition reports
+    name them by tag` : ""}. Listed here: components named in at least 6 separate months.`;
+  let cur = SITES[0]; const tabs = $("tabsE");
+  const draw = () => {
+    tabs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.s === cur));
+    const rows = E.top[cur] || [];
+    $("ehtab").innerHTML = `<table><tr><th>Component</th><th>Name in the list</th><th class="num">Log entries</th><th class="num">Months</th>
+      <th>Span</th><th class="num">Work orders</th><th class="num">Condition reports</th><th>Failure terms</th></tr>` +
+      rows.map(r => { const d = docs[r.tag] || {}; return `<tr><td style="font-family:var(--mono);white-space:nowrap">${esc(r.tag)}</td>
+        <td>${esc(r.description || "–")}<details><summary>First and last entry</summary>${r.samples.map(x => `<div class="sample"><b>${x.date}</b> ${esc(x.text)}</div>`).join("")}</details></td>
+        <td class="num">${fmt(r.entries)}</td><td class="num">${r.months}</td><td style="white-space:nowrap">${r.first}–${r.last}</td>
+        <td class="num">${d.work_order == null ? "–" : fmt(d.work_order)}</td><td class="num">${d.condition_report == null ? "–" : fmt(d.condition_report)}</td>
+        <td>${r.failures.map(esc).join(", ")}</td></tr>`; }).join("") + `</table>`;
+    $("ehnote").innerHTML = `${fmt(E.recurring[cur] || 0)} listed components recur over 6 months or more (top ${rows.length} shown). Log entries are counted as
+      distinct texts. Work orders and condition reports are counted where they write the component's full tag. ${E.note || ""}`;
+  };
+  tabs.innerHTML = SITES.map(s => `<button data-s="${s}">${SN(s)} · ${fmt(E.recurring[s] || 0)}</button>`).join("");
+  tabs.addEventListener("click", e => { if (e.target.dataset.s) { cur = e.target.dataset.s; draw(); } });
+  draw();
+})();
+/*/panel:equipment_history*/
+
+/*panel:corroboration*/
+// ---- corroboration (anomaly -> variable -> equipment -> records)
+(function () {
+  const C = D.corroboration; const w = C.window_days;
+  $("crdesc").innerHTML = `Each sensor anomaly traced to the equipment its sensor monitors, then to the records about that equipment dated
+    ${w[0]} days before to ${w[1]} days after it. <b>${C.corroborated}</b> of ${C.anomalies} anomalies have such records on the monitored equipment
+    itself; ${C.neighbour_only} more only on a directly connected component.`;
+  const vmax = Math.max(1, ...C.by_variable.map(v => v.anomalies));
+  $("crbars").innerHTML = `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">Anomalies per sensor: backed on the equipment (dark),
+    only on a neighbour (light), not backed (track)</div>` + C.by_variable.map(v => `<div class="bar"><span class="l" style="width:150px;font-family:var(--mono)">${esc(v.variable)}</span>
+    <span class="t"><span style="width:${100*v.corroborated/vmax}%;background:var(--accent2)"></span><span style="width:${100*v.neighbour_only/vmax}%;background:var(--accent2);opacity:.4"></span>
+    <span style="width:${100*(v.anomalies-v.corroborated-v.neighbour_only)/vmax}%"></span></span><span class="v">${v.corroborated}/${v.anomalies}</span></div>`).join("");
+  const ty = {operator_log: "log entries", work_order: "work orders", condition_report: "condition reports"};
+  $("crchains").innerHTML = `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">Examples: anomaly, sensor, equipment, and the records around it</div>` +
+    C.chains.slice(0, 12).map(c => `<div class="issue"><div class="top"><span class="nm" style="font-family:var(--mono)">${c.start} · ${esc(c.variable)}</span>
+      <span class="meta">${c.equipment.map(esc).join(", ")}</span></div>
+      <div class="sample" style="margin-left:0">${Object.entries(c.records).map(([k, n]) => `${n} ${ty[k] || k}`).join(", ")} on the equipment${
+        Object.keys(c.neighbour_records || {}).length ? `; ${Object.entries(c.neighbour_records).map(([k, n]) => `${n} ${ty[k] || k}`).join(", ")} on neighbours` : ""}${
+        c.outages ? `; ${c.outages} system outage record(s) in the window` : ""}</div></div>`).join("");
+  $("crnote").innerHTML = `${C.with_outage} anomalies also fall within a recorded outage of the same system. Corroboration means the records mention the
+    monitored equipment around that time; it does not say the anomaly caused anything, or the reverse.`;
+})();
+/*/panel:corroboration*/
+
+/*panel:network*/
+// ---- network (topology hubs)
+(function () {
+  const N = D.network;
+  $("nwdesc").innerHTML = `The system model has ${fmt(N.nodes)} components and ${fmt(N.edges)} connections; ${fmt(N.equipment_with_records)} components are named
+    in the records. Ranked by the records about each component itself, then by its connections.`;
+  $("nwtab").innerHTML = `<tr><th>Component</th><th>Name</th><th class="num">Connections</th><th class="num">Log entries</th><th class="num">Work orders</th>
+    <th class="num">Condition reports</th><th class="num">Records incl. neighbours</th></tr>` + N.hubs.slice(0, 15).map(h => {
+      const o = h.records_own, n = h.records_with_neighbours;
+      return `<tr><td style="font-family:var(--mono)">${esc(h.tag)}</td><td>${esc(h.name)}</td><td class="num">${h.degree}</td>
+        <td class="num">${fmt(o.operator_log)}</td><td class="num">${fmt(o.work_order)}</td><td class="num">${fmt(o.condition_report)}</td>
+        <td class="num">${fmt(n.operator_log + n.work_order + n.condition_report)}</td></tr>`; }).join("");
+  $("nwnote").innerHTML = `A component with many connections but few records of its own is still named through its neighbours (last column).`;
+})();
+/*/panel:network*/
 
 /*panel:recurring*/
 // ---- 4/5. hook B
@@ -328,36 +396,12 @@ $("cadesc").innerHTML = `Each problem entry that states a cause and belongs to a
 /*/panel:causes*/
 
 /*panel:ask*/
-// ---- 8. the ask
-$("ask").innerHTML = `<p>Every count on this page comes from the operator logs alone. The logs tell us <b>that</b> something keeps happening; they rarely
-  say <b>why</b>, or whether the fix held. That is in the work-order and condition-report records, and the logs already point to them:
-  <b>${fmt(H.work_orders)}</b> distinct work orders are cited.</p>
-  <ul><li><b>Root cause and repair:</b> what was found and replaced for each recurring problem.</li>
-  <li><b>Did the fix hold:</b> link each repair to whether the alarms or leaks came back (as in the flow meter example).</li>
-  <li><b>Exact equipment:</b> the work order carries the equipment and its functional location, so issues can be tied to assets and sister equipment.</li></ul>`;
+// ---- the ask
+$("ask").innerHTML = T.ask || "";
 /*/panel:ask*/
 
 /*panel:method*/
 // ---- method
-const ex = B.excluded.reduce((a, x) => { a[x.reason] = (a[x.reason] || 0) + x.texts; return a; }, {});
-$("method").innerHTML = `<ul>
-  <li><b>Source:</b> eSOMS operator shift logs, ${fmt(H.entries)} entries, ${H.year_first}–${H.year_last}. No other data is used.</li>
-  <li><b>Problems only:</b> recurrence looks at entries with a problem word (trip, failed, leak, vibration, alert, erratic, unexpected, would not, …).
-    Tech Spec / LCO records, routine operations, completed tests and negated wording ("no leakage") are left out.</li>
-  <li><b>Same meaning:</b> entries are compared with a text-embedding model; a similarity of at least ${B.threshold} counts as "the same problem".
-    Dates, times, numbers and work-order numbers are masked before comparison.</li>
-  <li><b>Recurrence means logged again.</b> It mixes real repeat failures with things operators simply mention often. Read it as a list of leads to check.</li>
-  ${Object.keys(ex).length ? `<li><b>Left out of the lists:</b> ${Object.entries(ex).map(([k, v]) => `${k} (${fmt(v)} entries)`).join("; ")}.</li>` : ""}
-  <li><b>Stated causes</b> (sections 4 and 7b) come from DACKAR's causal extractor with a local language model (Ollama, qwen2.5 14B);
-    no text leaves this machine. It reads ${fmt(CZ.read)} of the ${fmt(CZ.scope)} cause-stating entries in recurring issues. It records what the operator
-    wrote, not a verified cause.</li>
-  <li><b>Equipment IDs</b> (section 6b) are found by their written shape (letters, dash, digits: P-123A, CV-12345, 2R-34, 12B-AB).
-    Clearance orders (CO-), fire zones (FZ-), unit labels (U-) and procedure numbers are left out.</li>
-  <li><b>Equipment and failure terms</b> (section 6) come from DACKAR's rule-based entity recognition with its general keyword library.
-    It names equipment types, not specific equipment, and a few terms that are not equipment in these logs ("CAP", "alarm", "line") are left out.</li>
-  <li><b>Issue names</b> marked "draft name" were written by a local language model from each issue's own entries and have not been reviewed yet.
-    Names without the mark were reviewed by a person.</li>
-  <li><b>Personnel identifiers</b> (user ids, personnel codes, names) are masked in the sample entries.</li></ul>`;
-$("foot").textContent = `Generated ${D.generated} by DACKAR (Idaho National Laboratory). For review by plant staff; not for distribution.`;
+$("method").innerHTML = `<ul>${(D.method || []).map(x => `<li>${x}</li>`).join("")}</ul>`;
 /*/panel:method*/
 </script></body></html>

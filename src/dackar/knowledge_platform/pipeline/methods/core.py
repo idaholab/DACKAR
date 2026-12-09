@@ -313,6 +313,8 @@ def _a5_list_match(ctx: Context, cfg: Dict[str, Any]) -> Dict[str, Any]:
            "recurring_ids_by_site": {k: len(v) for k, v in recurring.items()},
            "records_linked": int(L["record"].nunique()), "links": int(len(L)), "tags_linked": int(L["tag"].nunique()),
            "documents_linked": {k: int(v["record"].nunique()) for k, v in doc_links.items()},
+           "documents_by_tag": {t: {k: int(v.loc[v["tag"] == t, "record"].nunique()) for k, v in doc_links.items()}
+                                for t in sorted(set().union(*[set(v["tag"]) for v in doc_links.values()]) if doc_links else set())},
            "top": {k: v[:15] for k, v in recurring.items()}}
     if ctx.platform is not None and len(L):
         from ...protocol import Envelope

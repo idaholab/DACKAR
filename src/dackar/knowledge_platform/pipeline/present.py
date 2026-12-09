@@ -29,8 +29,22 @@ PAGE = Path(__file__).resolve().parents[1] / "panels" / "plant_page.html"
 # panel -> methods whose findings it needs (rule §2f-4, applied to presentation)
 PANELS = {
     "coverage": ["A1", "A3"], "practice": ["A1b"], "content": ["A1b"], "worked_example": ["A7"],
-    "recurring": ["A9", "A10"], "monitored": ["A9", "A10"], "entities": ["A12"], "equipment_ids": ["A5"],
-    "fact_or_guess": ["A6"], "causes": ["A11"], "ask": ["A1b"], "method": ["A3", "A9", "A11"],
+    "equipment_history": ["A5:list_match"], "corroboration": ["A13"], "network": ["A14"],
+    "recurring": ["A9", "A10"], "monitored": ["A9", "A10"], "entities": ["A12"], "equipment_ids": ["A5:tag_shape"],
+    "fact_or_guess": ["A6"], "causes": ["A11"], "ask": ["A1"], "method": ["A1"],
+}
+# Page wording a plant profile can override (``dashboard.text``); these defaults read for any plant.
+DEFAULT_TEXT = {
+    "eyebrow": "DACKAR · plant records",
+    "h1": "Plant Record Readout: What the Records Already Show",
+    "sub": "An analysis of the plant's own records: what they hold, which equipment and problems keep coming back, "
+           "and how they connect. <b>This is not a root-cause analysis</b>: it shows what the record says, for engineers to review.",
+    "lead": "<b>{entries}</b> log entries ({year_first}–{year_last}) were read, together with the plant's other records.",
+    "leadnote": "Only {distinct} entries ({pct_distinct}%) are distinct text; the rest repeat. The problem lists look at the "
+                "{recurrence} distinct entries that report a problem.",
+    "source": "the plant's records listed in its manifest",
+    "ask": "<p>Every count on this page comes from the records named below. They tell us <b>that</b> something keeps happening; "
+           "they rarely say <b>why</b>, or whether the fix held. That is in the detailed work and condition records.</p>",
 }
 PERSON_ID_RE = re.compile(r"\b[A-Z]\d{6}\b|\b[A-Z]{4}\d{2}\b")
 PERSON_NAME_RE = re.compile(r"\b[A-Z][a-z]+ [A-Z][a-z]+(?= is the dedicated| was the dedicated| notified| reported)"
@@ -85,6 +99,11 @@ def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
     a1, sc = F.get("A1"), F.get("A1b")
     sites = sc["sites"] if sc else sorted((a1 or {}).get("sites", {}))
     D["sites"] = sites
+    if a1 and not sc:                                     # headline from A1 when no site comparison ran
+        yrs = sorted(int(y) for s in sites for y in (a1.get("sites") or {}).get(s, {}).get("years", {}))
+        D["headline"] = {"entries": int(a1.get("records", 0)), "distinct": int(a1.get("distinct_text", 0)),
+                         "work_orders": 0, "year_first": yrs[0] if yrs else None, "year_last": yrs[-1] if yrs else None,
+                         "sites": len(sites)}
     if sc:
         D.update(practice=sc["practice"], content=sc["content"], years=sc["years"], trend=sc["trend"])
         yrs = sorted(int(y) for y in sc["years"])
@@ -123,7 +142,121 @@ def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
     if a11:
         D["causal"] = {"sites": {s: {k: v for k, v in a11["by_site"][s].items()} for s in sites if s in a11["by_site"]},
                        "scope": a11["scope"], "read": a11["read"]}
+    if a5 and a5.get("mode") == "list_match":
+        D["equipment_history"] = {
+            "records_linked": a5["records_linked"], "tags_linked": a5["tags_linked"],
+            "documents_linked": a5.get("documents_linked", {}), "scope": a5.get("scope", "problem"),
+            "recurring": {s: a5["recurring_ids_by_site"].get(s, 0) for s in sites},
+            "top": {s: [{**r, "samples": _samples(r["samples"], text, 200)} for r in a5["top"].get(s, [])] for s in sites},
+            "documents_by_tag": a5.get("documents_by_tag") or _documents_by_tag(F),
+            "note": ((profile.get("dashboard") or {}).get("notes") or {}).get("equipment_history", "")}
+    if F.get("A13"):
+        D["corroboration"] = F["A13"]
+    if F.get("A14"):
+        D["network"] = F["A14"]
+    D["coverage_rows"] = _coverage_rows(D)
+    D["text"] = _page_text(D, profile)
+    D["chips"] = _chips(D)
+    D["method"] = _method_bullets(D, F, profile)
     return D
+
+
+def _coverage_rows(D: Dict[str, Any]) -> List[List[Any]]:
+    """[label, count, what] per reading scope on the page; CV.all is the denominator."""
+    CV, rows = D.get("coverage") or {}, []
+    if CV.get("all"):
+        rows.append(["Counts and logging practice", CV["all"], "every log entry"])
+    eh = D.get("equipment_history")
+    if eh:
+        n = CV.get("distinct") or CV.get("all")
+        rows.append(["Equipment history", n if eh.get("scope") == "all" else CV.get("recurrence", 0),
+                     "distinct entries read for equipment names"])
+    if D.get("hookA") and CV.get("wo_texts"):
+        rows.append(["Work-order threads (worked example)", CV["wo_texts"], "distinct entries that cite a work order"])
+    if CV.get("recurrence"):
+        rows.append(["Problems, equipment terms, causes", CV["recurrence"], "distinct entries that report a problem"])
+    return rows
+
+
+def _documents_by_tag(F: Dict[str, Any]) -> Dict[str, Dict[str, int]]:
+    """Work orders and condition reports per listed tag, from A14's per-equipment counts."""
+    out = {}
+    for h in (F.get("A14") or {}).get("hubs", []):
+        out[h["tag"]] = {"work_order": h["records_own"]["work_order"], "condition_report": h["records_own"]["condition_report"]}
+    return out
+
+
+def _page_text(D: Dict[str, Any], profile) -> Dict[str, str]:
+    H, CV = D.get("headline") or {}, D.get("coverage") or {}
+    vals = {"entries": f"{H.get('entries', 0):,}", "distinct": f"{H.get('distinct', 0):,}",
+            "pct_distinct": round(100 * H["distinct"] / H["entries"]) if H.get("entries") else 0,
+            "work_orders": f"{H.get('work_orders', 0):,}", "sites": H.get("sites", 0),
+            "year_first": H.get("year_first", ""), "year_last": H.get("year_last", ""),
+            "recurrence": f"{CV.get('recurrence', 0):,}"}
+    text = {**DEFAULT_TEXT, **((profile.get("dashboard") or {}).get("text") or {})}
+    return {k: (v.format(**vals) if isinstance(v, str) else v) for k, v in text.items()}
+
+
+def _chips(D: Dict[str, Any]) -> List[List[str]]:
+    """Headline numbers, from what is on the page."""
+    H, out = D.get("headline") or {}, []
+    if H.get("entries"):
+        out += [[f"{H['entries']:,}", "log entries"], [f"{H['distinct']:,}", "distinct entries"]]
+    if H.get("work_orders"):
+        out.append([f"{H['work_orders']:,}", "work orders cited"])
+    eh = D.get("equipment_history")
+    if eh:
+        out += [[f"{eh['tags_linked']:,}", "listed components named"],
+                [f"{sum(eh['recurring'].values()):,}", "recurring components"]]
+    if D.get("corroboration"):
+        c = D["corroboration"]
+        out.append([f"{c['corroborated']} / {c['anomalies']}", "sensor anomalies backed by records"])
+    B = D.get("hookB")
+    if B:
+        out += [[f"{sum(B['stats'][s]['recurring'] for s in B['stats']):,}", "recurring problems"],
+                [f"{sum(B['stats'][s]['monitored'] for s in B['stats']):,}", "monitored conditions"]]
+    return out
+
+
+def _method_bullets(D: Dict[str, Any], F: Dict[str, Any], profile) -> List[str]:
+    """How to read the page: one bullet per method that ran, in plain words."""
+    H, b = D.get("headline") or {}, []
+    src = (D.get("text") or {}).get("source", DEFAULT_TEXT["source"])
+    if H.get("entries"):
+        b.append(f"<b>Source:</b> {src}; {H['entries']:,} log entries, {H.get('year_first')}–{H.get('year_last')}.")
+    if "A3" in F:
+        b.append("<b>Problems only:</b> the problem lists read entries with a problem word (trip, failed, leak, vibration, erratic, "
+                 "would not, …); routine status lines and negated wording are left out.")
+    if D.get("hookB"):
+        B = D["hookB"]
+        b.append(f"<b>Same meaning:</b> entries are compared with a text-embedding model; a similarity of at least {B['threshold']} "
+                 "counts as \"the same problem\", logged at least " f"{B['min_gap']} days apart. Recurrence means logged again: read it as leads to check.")
+        ex: Dict[str, int] = {}
+        for x in B.get("excluded", []):
+            ex[x["reason"]] = ex.get(x["reason"], 0) + x["texts"]
+        if ex:
+            b.append("<b>Left out of the lists</b> by a reviewer: " + "; ".join(f"{k} ({v:,} entries)" for k, v in ex.items()) + ".")
+        b.append("<b>Issue names</b> marked \"draft name\" were written by a local language model and not yet reviewed; the others were reviewed by a person.")
+    if D.get("causal"):
+        b.append(f"<b>Stated causes</b> come from DACKAR's causal extractor with a local language model; no text leaves this machine. "
+                 f"It read {D['causal']['read']:,} cause-stating entries. It records what was written, not a verified cause.")
+    eh = D.get("equipment_history")
+    if eh:
+        b.append("<b>Equipment</b> is matched against the plant's equipment list: a short code in a log entry is read with the entry's "
+                 "system code (the same code means different equipment in different systems); work and condition records match "
+                 "where they write the full tag, with or without a unit number.")
+    elif D.get("tags"):
+        b.append("<b>Equipment IDs</b> are found by their written shape (letters, dash, digits: P-123A, CV-12345, 2R-34, 12B-AB).")
+    if D.get("corroboration"):
+        c = D["corroboration"]
+        b.append(f"<b>Corroboration:</b> each sensor anomaly is traced to the equipment its variable monitors; records about that "
+                 f"equipment within {c['window_days'][0]} days before to {c['window_days'][1]} days after count as corroboration. "
+                 "Records about a neighbouring component are counted separately.")
+    if D.get("ner"):
+        b.append("<b>Equipment and failure terms</b> come from DACKAR's rule-based entity recognition with its general keyword library; "
+                 "they name equipment types, not specific equipment.")
+    b.append("<b>Personnel identifiers</b> (user ids, personnel codes, names) are masked in the sample entries.")
+    return b
 
 
 def _issue_lists(a9, a10, a11, a3, profile, sites, text) -> Dict[str, Any]:
@@ -196,19 +329,44 @@ def _hashes(F: Dict[str, Any]) -> List[str]:
     return out
 
 
+def _have(F: Dict[str, Any], need: str) -> bool:
+    """A need is a method code, or ``code:mode`` for a method that ran in a given mode (A5)."""
+    code, _, mode = need.partition(":")
+    if code not in F:
+        return False
+    return not mode or (F[code].get("mode") or "tag_shape") == mode
+
+
+def _reorder(html: str, order: List[str]) -> str:
+    """Put the listed panels' sections first, in that order (scripts keep their order: they are
+    independent blocks). Unlisted panels follow in template order."""
+    blocks = {m.group(1): m.group(0) for m in re.finditer(r"<!--panel:(\w+)-->.*?<!--/panel:\1-->", html, flags=re.S)}
+    present_ = [p for p in order if p in blocks]
+    if not present_:
+        return html
+    first = min(html.index(blocks[p]) for p in blocks)
+    body = html
+    for p in blocks:
+        body = body.replace(blocks[p], "", 1)
+    rest = [p for p in blocks if p not in present_]
+    return body[:first] + "".join(blocks[p] for p in present_ + rest) + body[first:]
+
+
 def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> str:
     html = page.read_text()
     skipped = []
     for panel, needs in PANELS.items():
-        missing = [m for m in needs if m not in F]
+        missing = [m for m in needs if not _have(F, m)]
         if missing:
             skipped.append({"panel": panel, "missing": missing})
             html = re.sub(rf"<!--panel:{panel}-->.*?<!--/panel:{panel}-->", "", html, flags=re.S)
             html = re.sub(rf"/\*panel:{panel}\*/.*?/\*/panel:{panel}\*/", "", html, flags=re.S)
     D["panels_skipped"] = skipped
     dash = profile.get("dashboard") or {}
-    title = dash.get("title", "Plant Log Readout")
-    html = html.replace("/*__TITLE__*/", re.sub(r":.*$", "", title).strip() or "Plant Log Readout")
+    if dash.get("panel_order"):
+        html = _reorder(html, dash["panel_order"])
+    title = (D.get("text") or {}).get("h1") or dash.get("title", "Plant Record Readout")
+    html = html.replace("/*__TITLE__*/", re.sub(r":.*$", "", title).strip() or "Plant Record Readout")
     payload = json.dumps(D, default=str).replace("</", "<\\/")
     return html.replace("/*__DATA__*/", payload)
 

@@ -521,7 +521,8 @@ Each enhancement lands as its own small change with tests, on a branch, after th
    model-drafted names (marked as drafts) and await review.
 6. **CWS path:** A5 with the master, A13 to A15, the CWS panels. Check: acceptance tests 2 and 3.
    **Phases 1 to 3 done for CWS 2026-12-09:** all 11 sources (40 files) checked, ingested and loaded into
-   their own Neo4j database, with every structural relation resolved.
+   their own Neo4j database, with every structural relation resolved. **Analysis and page done
+   2026-12-09** (section 16).
 
 ## 15. Progress on the eSOMS test case (to 2026-12-09)
 
@@ -574,3 +575,41 @@ proprietary data. In neutral terms:
 - **Long runs need the machine awake.** In this environment `caffeinate -i` is itself killed on start
   (signal 9, like an out-of-memory kill), which was first misread as memory pressure. Long runs go
   without it and rely on the journal to resume after a sleep.
+
+## 16. Second plant: equipment history, corroboration, network, and one page for both plants (2026-12-09)
+
+The second test case has an equipment list, a system model and sensor anomalies, so its page leads with
+equipment rather than problems (a per-plant choice: `dashboard.panel_order`).
+
+**Methods added or extended:**
+- **A5, list match** (`equipment_ids.mode: list_match`). Operators write short equipment codes, and the
+  same code names different equipment in different systems, so a code is read together with the record's
+  system code and looked up in the equipment list. Documents without a system code match where they write
+  the full tag, optionally prefixed by a unit number (kept on the link). Basis `exact_id`; edges go to the
+  listed `element_usage` nodes (`mentions_element`, `targets_element`, `mentions`). A scope setting links
+  every log entry, because in this plant the equipment history lives mostly in routine entries.
+- **A13, corroboration:** each sensor anomaly traced to the equipment its variable monitors, then to
+  records about that equipment within a window. Records about direct topology neighbours are counted
+  separately, so "corroborated" always means the monitored equipment itself. Same-system outages in the
+  window are counted.
+- **A14, network:** topology hubs ranked by records about each component itself, then by degree.
+
+**What the second test case shows (neutral terms):**
+- about a third of the log entries' equipment mentions resolve to a listed component; the components that
+  recur longest are the auxiliaries and the main pumps;
+- pump bearing and winding temperature anomalies are backed by records on the same pump about half the
+  time; environmental sensors (air and water temperature) never are, as expected;
+- the work-order records available cover the main pumps only, so the most-logged auxiliaries have
+  almost no work orders here. The page states this, and the ask names the missing record sets.
+
+**One page template for both plants:** page wording (header, lead, the ask, the source) comes from the
+plant profile (`dashboard.text`), with neutral defaults; headline chips, coverage rows and the method
+panel are built from what actually ran; panels whose analyses did not run are dropped and listed. The
+first plant's page is unchanged.
+
+**Bugs found on the way:** several sources of one type were loaded as only the last one (an equipment
+list split over two files), which hid most of the list from analysis; unit-prefixed tags were missed in
+documents; the corroboration count first mixed neighbour matches with own-equipment matches.
+
+**Not done for the second plant:** the problem view (recurrence, issue names, stated causes) needs a
+plant-tuned problem filter and NER drop lists first; it was left for a later review round, by choice.
