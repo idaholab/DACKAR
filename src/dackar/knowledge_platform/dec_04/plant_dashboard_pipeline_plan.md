@@ -613,3 +613,38 @@ documents; the corroboration count first mixed neighbour matches with own-equipm
 
 **Not done for the second plant:** the problem view (recurrence, issue names, stated causes) needs a
 plant-tuned problem filter and NER drop lists first; it was left for a later review round, by choice.
+
+## 17. Methods made self-contained (2026-12-09)
+
+Six methods ran code from the exploration notebooks and their helper scripts (A1b, A4, A7, A9, A10,
+A11), which are not in the repository: on a fresh clone they would have failed, and the tests did not
+show it because they replaced those calls with stand-ins. Their logic now lives in platform modules:
+
+| Module | Holds | Ported from |
+|---|---|---|
+| `nlp/ner.py` | DACKAR's OPM entity ruler and conjecture pipe, per-run cache | the sep_11 NER stage and the eSOMS NER script |
+| `nlp/causal.py` | grounded cause-effect extraction with a local model, outcome groups, per-run cache | the sep_11 causal stage and the eSOMS causal script |
+| `pipeline/methods/grouping.py` | normalize, embed (vector cache), link, group, describe, rank | the recurrence notebook |
+| `pipeline/methods/logs.py` | site comparison; work-order threads and the worked example | the site-comparison and thread notebooks |
+
+The ported methods read the ingested records instead of the raw export, take every pattern from the
+plant profile, and keep their caches in the plant's run folder. A11 now extracts causes itself for any
+cause-stating entry not yet cached.
+
+**Checked against the notebook results:** rerunning every first-plant method through the ported code
+reproduces its findings exactly, except two deliberate differences: the equipment list gains a
+"months" field, and the site comparison no longer counts distinct users (personnel ids are never
+loaded). The first plant's page data differs only in that unused field; the second plant's page is
+identical.
+
+**Found on the way:**
+- Each notebook had its own version of the same-named patterns (work order, event, equipment word).
+  Each method keeps its own set in the profile (`threads.patterns`, `site_comparison.patterns`) so
+  results are unchanged; unifying them is a later decision, since it would change the numbers.
+- Issue ids were minted only in store-backed runs, so a run without the stores could not find the
+  reviewed names. They are minted in every run now.
+- A plant whose logs have no entry time, and a plant where nothing recurs, used to fail; both are
+  handled.
+
+**New test:** `test_end_to_end.py` ingests a small synthetic plant and runs every method in a tree
+without the notebooks. It passes in a clean copy of the repository.

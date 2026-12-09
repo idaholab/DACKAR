@@ -3,8 +3,8 @@
 They wrap what the eSOMS analysis built, with every word list and threshold read from the plant
 profile instead of code:
 - A3 reproduces the recurrence notebook's problem filter (cells rc03-rc05);
-- A4 runs DACKAR's own NER (sep_11 ``stage2_ner`` OPM ruler plus ``conjecture_entity``) through
-  ``esoms_ner.run_ner`` and its cache, then the profile's drop lists and variant merges;
+- A4 runs DACKAR's own NER (the OPM entity ruler plus ``conjecture_entity``, ``nlp/ner.py``) with a
+  per-run cache, then the profile's drop lists and variant merges;
 - A5 finds equipment IDs by their written shape and writes provisional equipment (rule §2f-1) and
   ``mentions_equipment`` relations through the protocol;
 - A6 flags hedged and cause-stating entries; A12 counts equipment-failure pairs.
@@ -27,14 +27,6 @@ import pandas as pd
 from ..runner import Context, Method
 
 LOG = "operator_log"
-_ESOMS = os.path.join(os.path.dirname(__file__), "..", "..", "..", "RCA", "diagrams", "esoms")
-
-
-def _esoms_ner():
-    if _ESOMS not in sys.path:
-        sys.path.insert(0, _ESOMS)
-    import esoms_ner
-    return esoms_ner
 
 
 def units(ctx: Context) -> pd.DataFrame:
@@ -43,8 +35,9 @@ def units(ctx: Context) -> pd.DataFrame:
         return ctx.data["units"]
     df = ctx.frame(LOG)
     m = df["has_text"] & (df["text"].str.len() >= int(ctx.profile.get_path("text.min_chars", 20)))
-    d = df.loc[m, ["site", "text", "date", "timestamp", "text_hash"]]
-    when = d["timestamp"].fillna(d["date"]).dt.normalize()            # as the notebook: entry time, else shift date
+    d = df.loc[m, [c for c in ("site", "text", "date", "timestamp", "text_hash") if c in df.columns]]
+    # the entry time when the plant has one (optional in the contract), else the date
+    when = (d["timestamp"].fillna(d["date"]) if "timestamp" in d else d["date"]).dt.normalize()
     g = d.assign(when=when).groupby(["site", "text"], sort=True)
     u = g["when"].agg(lambda s: sorted(s.unique())).rename("dates").reset_index()
     u["first"] = u["dates"].map(lambda x: x[0])
@@ -171,10 +164,10 @@ A3_problem_filter = Method("A3", "problem filter", "problem-filter-v1",
 
 # ===================================================================================== A4 entities
 def _a4(ctx: Context) -> Dict[str, Any]:
-    n = _esoms_ner()
+    from ...nlp.ner import run_ner
     nerp = ctx.profile["ner"]
     E = ctx.data["problem_units"]
-    raw = n.run_ner(E["text"].tolist())                      # DACKAR NER, cached by content
+    raw = run_ner(E["text"].tolist(), cache_dir=os.path.join(ctx.run_dir, "cache"))   # DACKAR NER, cached by content
     # profile-driven version of esoms_ner.clean_entities
     ents = raw.copy()
     eq_pref, fail = tuple(nerp["equipment_label_prefixes"]), set(nerp["failure_labels"])

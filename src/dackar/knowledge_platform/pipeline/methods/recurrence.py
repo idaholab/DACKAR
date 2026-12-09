@@ -1,17 +1,15 @@
-"""Phase-4b methods: A9 recurrence, A10 issue names, A11 stated causes, A7 work-order threads.
+"""Issue methods for operator logs: A9 recurrence, A10 issue names, A11 stated causes, A7 threads.
 
-These wrap the eSOMS notebooks as they stand (decision 4: notebooks stay, and are simplified as their
-logic settles). A9 and A7 run the notebooks' own cells, as ``build_esoms_dashboard.py`` does, so the
-results match the dashboard exactly; their outputs are then written through the protocol:
-- issue clusters and work-order threads are **derived concepts** (rule §2f-2): ``persist`` with an id
-  minted from the producer and the sorted member records, and membership edges with
-  ``assert_relations``;
-- A9's normalized-text vectors stay in the notebook's own cache: a private store (§2a), single
-  consumer, never read by another method. Chroma (A8) holds the raw text, a different vector space.
-
-A10 asks the local LLM for a short name per issue and writes a review file (rule §2f-3); a person's
-edits go into the plant profile (``issue_names``) and win on rerun. A11 reads the causal cache that
-``esoms_causal.py`` wrote and attaches stated causes to issues.
+- A9 groups problem entries that mean the same thing (``grouping.py``) and writes each issue as a
+  **derived concept** (rule §2f-2): ``persist`` with an id minted from the producer and the sorted
+  member records, plus ``member_of_issue`` edges.
+- A10 asks the local language model for a short name per top issue and writes a review file (rule
+  §2f-3); a person's edits go into the plant profile (``issue_names``, ``issue_excluded``) and win on
+  rerun. Drafts are cached by issue and sample texts, so a rerun keeps the same wording.
+- A11 reads the cause-stating entries inside issues with the local model (``nlp/causal.py``; only the
+  entries not yet cached) and attaches the stated causes to issues.
+- A7 follows the entries that cite each work order (``logs.py``) and writes threads of two or more
+  distinct entries as derived concepts.
 """
 from __future__ import annotations
 
@@ -25,13 +23,7 @@ import numpy as np
 import pandas as pd
 
 from ..runner import Context, Method
-from .core import LOG, _ESOMS
-
-
-def _esoms(module: str):
-    if _ESOMS not in sys.path:
-        sys.path.insert(0, _ESOMS)
-    return __import__(module)
+from .core import LOG
 
 
 def _records_by_unit(ctx: Context) -> Dict[tuple, List[str]]:
@@ -46,13 +38,10 @@ def _records_by_unit(ctx: Context) -> Dict[tuple, List[str]]:
 def _a9(ctx: Context) -> Dict[str, Any]:
     from ...protocol import Envelope
     from ...protocol.intents import derived_id
-    b = _esoms("build_esoms_dashboard")
-    rc = b._run("esoms_recurrence.ipynb", ["rc01", "rc03", "rc05", "rc07", "rc08", "rc10", "rc12"])
-    E, R = rc["E"], rc["R"]
+    from .grouping import recurrence
     P = ctx.data["problem_units"]
-    if list(zip(P["site"], P["text"])) != list(zip(E["site"], E["text"])):
-        raise ValueError("A3 units and the recurrence notebook's units differ; cannot attach issues")
-    P = P.assign(issue=E["issue"].values)
+    issue, R, settings = recurrence(P, ctx.profile, os.path.join(ctx.run_dir, "cache"))
+    P = P.assign(issue=issue.values)
     ctx.data["problem_units"] = P
     ctx.data["issues"] = R
     hash_of = dict(zip(zip(P["site"], P["text"]), P["text_hash"]))
@@ -76,9 +65,9 @@ def _a9(ctx: Context) -> Dict[str, Any]:
     out = {"issue_list": out_issues, "issues": int(len(R)), "members": int(P["issue"].notna().sum()),
            "by_kind": {str(k): int(v) for k, v in R["kind"].value_counts().items()},
            "generic": int(R["probably_generic"].sum()),
-           "threshold": float(rc["SIM_THRESHOLD"]), "min_gap_days": int(rc["MIN_GAP_DAYS"])}
-    if ctx.platform is None:
-        return out
+           "threshold": settings["threshold"], "min_gap_days": settings["min_gap_days"], "links": settings["links"]}
+    # issue ids depend only on the producer and the member records, so they are minted in every run:
+    # reviewed names and cached drafts (A10) are keyed by them, with or without the stores
     by_unit = _records_by_unit(ctx)
     env = Envelope(A9_recurrence.producer, ctx.run_id, "deterministic", "similarity")
     nodes, pairs, refs, ids = [], [], {}, {}
@@ -99,6 +88,8 @@ def _a9(ctx: Context) -> Dict[str, Any]:
     for x in out["issue_list"]:
         x["id"] = ids.get(x["issue"])
     ctx.data["issue_nodes"] = {n["id"]: n for n in nodes}
+    if ctx.platform is None:
+        return out
     ctx.platform.persist_many("issue_cluster", nodes, env)
     res = ctx.platform.assert_relations("member_of_issue", "log_entry", "issue_cluster", pairs, env, content_ref=refs)
     out["graph"] = {"issue_nodes": len(nodes), **res}
@@ -130,19 +121,10 @@ def _llm_name(llm, samples: List[str]) -> str:
         return ""
 
 
-def _start_llm():
-    """The local LLM used for causal extraction, or None when it is not reachable."""
-    sep11 = _ESOMS.replace("esoms", "sep_11")
-    if sep11 not in sys.path:
-        sys.path.insert(0, sep11)
-    try:
-        import stage5_llm_causal as s5l
-        from langchain_ollama import ChatOllama
-        llm = ChatOllama(model=s5l.MODEL, temperature=0, format="json", num_ctx=8192)
-        llm.invoke([("human", "ok")])
-        return llm
-    except Exception:  # noqa: BLE001 — no LLM: drafts stay blank, never guessed
-        return None
+def _start_llm(model: str = ""):
+    """The local language model used for causal extraction, or None when it is not reachable."""
+    from ...nlp import causal
+    return causal.build_llm(model or causal.MODEL)
 
 
 def _draft_key(cid: str, samples: List[str]) -> str:
@@ -153,16 +135,19 @@ def _draft_key(cid: str, samples: List[str]) -> str:
 
 def _a10(ctx: Context) -> Dict[str, Any]:
     from ...protocol import Envelope
-    b = _esoms("build_esoms_dashboard")
+    from ..present import mask
     P, R = ctx.data["problem_units"], ctx.data["issues"]
     reviewed = ctx.profile.get("issue_names") or {}          # a person's edits, keyed by issue id
     top_n = int(ctx.profile.get_path("issue_naming.top_per_site_and_kind", 15))
-    R = R[~R["probably_generic"]].sort_values("score", ascending=False)
+    R = R[~R["probably_generic"].astype(bool)].sort_values("score", ascending=False)
     # excluded issues are not drafted, so their slots go to the next issues; reviewed issues are
     # always included (a reviewed name below the top-n still has to reach the graph and the page)
     excluded = ctx.profile.get("issue_excluded") or {}
     ids = ctx.data.get("issue_ids", {})
     R = R[~R["issue"].map(lambda i: ids.get(i, i) in excluded)]
+    if R.empty:
+        return {"named": 0, "chosen": 0, "human_confirmed": 0, "from_cache": 0, "llm_used": False,
+                "review_file": None, "names": []}
     chosen = pd.concat([g.head(top_n) for _, g in R.groupby(["site", "kind"])])
     extra = R[R["issue"].map(lambda i: ids.get(i, i) in reviewed) & ~R["issue"].isin(chosen["issue"])]
     chosen = pd.concat([chosen, extra])
@@ -170,7 +155,7 @@ def _a10(ctx: Context) -> Dict[str, Any]:
     for r in chosen.itertuples():
         cid = ctx.data.get("issue_ids", {}).get(r.issue, r.issue)
         texts = P.loc[P["issue"] == r.issue].sort_values("first")["text"]
-        samples = [b.mask(t, 220) for t in texts.iloc[np.linspace(0, len(texts) - 1, min(8, len(texts))).astype(int)]]
+        samples = [mask(t, 220) for t in texts.iloc[np.linspace(0, len(texts) - 1, min(8, len(texts))).astype(int)]]
         plan.append((r, cid, samples))
     # drafts are cached by issue id and sample texts, so a rerun keeps the same wording and the
     # reviewer is not shown a new draft for an issue that did not change
@@ -231,16 +216,24 @@ A10_issue_names = Method("A10", "issue names", "names-qwen25-v1", ["method:A9"],
 
 # ============================================================================== A11 stated causes
 def _a11(ctx: Context) -> Dict[str, Any]:
-    c = _esoms("esoms_causal")
+    """Stated causes: read the cause-stating entries inside recurring issues with the local model
+    (only those not yet cached), then group them by outcome and attach them to issues."""
+    from ...nlp import causal
     P = ctx.data["problem_units"]
-    cache = c.load_cache()
-    S = c.summarize(P.assign(issue=P.get("issue")), cache)
-    by_issue = {k: v for s in S.values() for k, v in s.pop("by_issue").items()}
+    cfg = ctx.profile.get("causes") or {}
+    cache_dir = os.path.join(ctx.run_dir, "cache")
+    scope = P[P["cause"] & P["issue"].notna()] if "issue" in P else P[P["cause"]]
+    rank = ctx.data["issues"].set_index("issue")["score"] if "issues" in ctx.data else pd.Series(dtype=float)
+    # entries behind the strongest issues first, so a stopped run has covered what matters most
+    order = scope.assign(score=scope["issue"].map(rank).fillna(0)).sort_values("score", ascending=False)
+    cache = causal.extract(order["text"].tolist(), cache_dir, model=cfg.get("model", causal.MODEL)) \
+        if cfg.get("extract", True) else causal.load_cache(cache_dir, cfg.get("model", causal.MODEL))
+    S = causal.summarize(P.assign(issue=P.get("issue")), cache, rules=cfg.get("outcome_rules"))
+    by_issue = {k: v for s_ in S.values() for k, v in s_.pop("by_issue").items()}
     ctx.data["causes_by_issue"] = by_issue
-    scope = int((P["cause"] & P["issue"].notna()).sum()) if "issue" in P else 0
     return {"read": int(sum(v["read"] for v in S.values())),
             "with_relation": int(sum(v["with_relation"] for v in S.values())),
-            "hedged": int(sum(v["hedged"] for v in S.values())), "by_site": S, "scope": scope,
+            "hedged": int(sum(v["hedged"] for v in S.values())), "by_site": S, "scope": int(len(scope)),
             "by_issue": by_issue, "issues_with_causes": len(by_issue)}
 
 
@@ -248,33 +241,12 @@ A11_stated_causes = Method("A11", "stated causes", "causal-qwen25-v1", ["method:
                            ["causes"], _a11)
 
 
-# ======================================================================== A1b site comparison
-def _a1b(ctx: Context) -> Dict[str, Any]:
-    b = _esoms("build_esoms_dashboard")
-    sc = b._run("esoms_site_comparison.ipynb", ["sc01", "sc02", "sc04", "sc05", "sc06", "sc08", "sc09", "sc10", "sc12"])
-    practice, content, trend = sc["practice"], sc["content"], sc["trend_wide"]
-    year_counts = pd.crosstab(sc["df"]["year"], sc["df"]["site_code"])
-    sites = list(practice.columns)
-    clean = lambda v: None if pd.isna(v) else float(v)
-    return {"sites": sites,
-            "practice": {s: {k: clean(v) for k, v in practice[s].items()} for s in sites},
-            "content": {s: {k: clean(v) for k, v in content[s].items()} for s in sites},
-            "years": {str(int(y)): {s: int(year_counts.loc[y, s]) for s in sites} for y in year_counts.index if not pd.isna(y)},
-            "trend": {str(int(y)): {f"{m}|{s}": clean(trend.loc[y, (m, s)]) for m in trend.columns.levels[0] for s in sites}
-                      for y in trend.index}}
-
-
-A1b_site_comparison = Method("A1b", "site comparison", "sitecompare-v1", ["type:operator_log", "field:operator_log.site"],
-                             ["site_comparison"], _a1b)
-
-
 # ========================================================================== A7 work-order threads
 def _a7(ctx: Context) -> Dict[str, Any]:
     from ...protocol import Envelope
     from ...protocol.intents import derived_id
-    b = _esoms("build_esoms_dashboard")
-    wt = b._run("esoms_wo_threads.ipynb", ["wt01", "wt03", "wt04", "wt06", "wt08"])
-    th, d = wt["th"], wt["d"]
+    from .logs import threads, worked_example
+    th, d = threads(ctx)
     out = {"threads": int(len(th)), "with_event": int((th["kind"] != "no event").sum()),
            "event_first": int((th["kind"] == "event first").sum()),
            "precursor_candidates": int((th["kind"] == "precursor candidate").sum()),
@@ -282,7 +254,7 @@ def _a7(ctx: Context) -> Dict[str, Any]:
            "wo_texts": int(len(d["text"].unique()))}
     wx = ctx.profile.get("worked_example")
     if wx:
-        out["worked_example"] = _worked_example(ctx, d, wx)
+        out["worked_example"] = worked_example(d, wx)
     if ctx.platform is None:
         return out
     # threads of 2+ distinct entries become derived concepts; single-entry threads are not concepts
@@ -306,27 +278,6 @@ def _a7(ctx: Context) -> Dict[str, Any]:
     return out
 
 
-def _worked_example(ctx: Context, d: pd.DataFrame, wx: Dict[str, Any]) -> Dict[str, Any]:
-    """The thread the profile names (by a keyword its entries contain), as quarters of alert, limiting-
-    condition and repair entries. Samples are text hashes; the page builder fetches the text."""
-    import hashlib
-    rows = d[d["text"].str.upper().str.contains(wx["keyword"])]
-    site, wo = rows.groupby(["site", "wo"]).size().sort_values(ascending=False).index[0]
-    t = d[(d["site"] == site) & (d["wo"] == wo)].sort_values("ts").copy()
-    U = t["text"].str.upper()
-    for k, rx in wx["classes"].items():
-        t[k] = U.str.contains(rx)
-    t["q"] = t["ts"].dt.to_period("Q").astype(str)
-    sample = t[t[list(wx["sample_classes"])].any(axis=1)]
-    pick = sample.iloc[np.linspace(0, max(0, len(sample) - 1), 6).astype(int)] if len(sample) else sample
-    th = lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:16]
-    return {"site": site, "wo": str(wo), "first": f"{t['ts'].min():%b %Y}", "last": f"{t['ts'].max():%b %Y}",
-            "days": int((t["ts"].max() - t["ts"].min()).days), "n_entries": int(len(t)),
-            **{f"n_{k}": int(t[k].sum()) for k in wx["classes"]},
-            "quarters": [{"q": q, **{k: int(t.loc[t["q"] == q, k].sum()) for k in wx["classes"]}}
-                         for q in pd.period_range(t["ts"].min(), t["ts"].max(), freq="Q").astype(str)],
-            "samples": [{"date": f"{r.ts:%Y-%m-%d}", "text_hash": th(r.text.strip())} for r in pick.itertuples()]}
-
-
-A7_threads = Method("A7", "work-order threads", "wothreads-v1", ["type:operator_log", "field:operator_log.date"],
+A7_threads = Method("A7", "work-order threads", "wothreads-v1",
+                    ["type:operator_log", "field:operator_log.date", "profile:threads.patterns"],
                     ["threads"], _a7)

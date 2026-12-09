@@ -72,7 +72,6 @@ def test_issue_names_prefer_human_edits_and_keep_issue_fields(tmp_path, monkeypa
                         "issue_ids": {"i1": "x:i1", "i2": "x:i2"}})
     calls = {"llm": 0}
     monkeypatch.setattr(rec, "_llm_name", lambda llm, samples: "Fan trips")
-    monkeypatch.setattr(rec, "_esoms", lambda m: type("B", (), {"mask": staticmethod(lambda t, n: t)}))
     monkeypatch.setattr(rec, "_start_llm", lambda: calls.__setitem__("llm", calls["llm"] + 1) or object())
     out = rec._a10(ctx)
     names = {n["issue"]: (n["name"], n["basis"]) for n in out["names"]}

@@ -2,7 +2,8 @@
 from .core import A1_profile, A3_problem_filter, A4_entities, A5_equipment_ids, A6_hedging_causes, A12_cooccurrence
 from .embed import A8_embeddings
 from .structure import A13_corroboration, A14_network
-from .recurrence import A1b_site_comparison, A7_threads, A9_recurrence, A10_issue_names, A11_stated_causes
+from .logs import A1b_site_comparison
+from .recurrence import A7_threads, A9_recurrence, A10_issue_names, A11_stated_causes
 
 PHASE_4A = [A1_profile, A3_problem_filter, A4_entities, A5_equipment_ids, A6_hedging_causes, A12_cooccurrence]
 ALL = [A1_profile, A1b_site_comparison, A3_problem_filter, A4_entities, A5_equipment_ids, A6_hedging_causes, A7_threads,
