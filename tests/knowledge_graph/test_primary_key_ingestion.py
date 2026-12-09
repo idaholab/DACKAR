@@ -33,7 +33,7 @@ CURATED = [
     "hazopSchema", "stpaSchema", "workOrderSchema", "outageSchema",
     "equipmentOperationSchema", "monitoringSystemSchema", "numericPerformanceSchema",
     "supplyChainSchema", "systemSimulationSchema", "temporalRelationSchema",
-    "regulatorySchema",
+    "regulatorySchema", "platformSchema",
 ]
 CURATED_PATHS = [str(SCHEMA_DIR / f"{name}.toml") for name in CURATED]
 

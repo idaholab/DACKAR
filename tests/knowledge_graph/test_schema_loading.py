@@ -52,6 +52,7 @@ CURATED = [
     "systemSimulationSchema",
     "temporalRelationSchema",
     "regulatorySchema",
+    "platformSchema",
 ]
 
 # Allowed property data types (must match KGconstruction.datatypes).
