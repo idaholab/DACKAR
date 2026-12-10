@@ -32,6 +32,18 @@ SKIP_COLS = {"author"}
 
 
 def load_records(run_dir: str) -> dict:
+    """
+    The ingested records, per record type, from the ingest report's outputs.
+
+    Sources of the same type are concatenated. ``SKIP_COLS`` are not read, and ``CATEGORY_COLS`` are
+    read as categories.
+
+    Args:
+        run_dir: str, the run folder (``ingest/ingest_report.json`` and the parquet files it names)
+
+    Returns:
+        records: dict, record type to a pd.DataFrame of its records
+    """
     import pyarrow.parquet as pq
     rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json")))
     parts: dict = {}
@@ -53,6 +65,23 @@ def load_records(run_dir: str) -> dict:
 
 def analyze(run_dir: str, profile_path: str, stores: bool = False, only: List[str] | None = None,
             run_id: str | None = None, stop_at=None) -> Context:
+    """
+    Load the records and profile, then run every method in order (``run_methods``).
+
+    Without stores, each method's findings are also written to ``<run_dir>/analysis/<code>.json``.
+
+    Args:
+        run_dir: str, the run folder
+        profile_path: str or None, the plant profile file; None for the default profile
+        stores: bool, optional, True to write through the protocol (``make_platform``)
+        only: list, optional, the method codes to run; all when not given
+        run_id: str, optional, the run id; ``analyze-<date>-<time>`` when not given
+        stop_at: callable, optional, ``stop_at(method, findings)`` returning True to stop after a
+            method marked for review
+
+    Returns:
+        ctx: Context, the run, with its findings and in-memory data
+    """
     run_id = run_id or time.strftime("analyze-%Y%m%d-%H%M%S")
     profile = load_profile(profile_path)
     platform = None
@@ -71,6 +100,15 @@ def analyze(run_dir: str, profile_path: str, stores: bool = False, only: List[st
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command line: ``<run_dir> <profile.yaml> [--stores] [--only A3,A4]``.
+
+    Args:
+        argv: list, the command-line arguments
+
+    Returns:
+        code: int, 0
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir")
     ap.add_argument("profile")

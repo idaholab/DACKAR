@@ -10,8 +10,6 @@ is safe on proprietary data:
 - every mapped column (fields, attributes, normalization, identity) exists in the file;
 - every column in the file is described (a field, an attribute, or listed as ignored).
 
-Plan: ``knowledge_platform/dec_04/plant_dashboard_pipeline_plan.md``, sections 6 and 14 (phase 1).
-
 Run:  python -m dackar.knowledge_platform.pipeline.contract <manifest.yaml>
 """
 from __future__ import annotations
@@ -32,24 +30,62 @@ _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> Dict[str, Any]:
+    """
+    Read the data contract.
+
+    Args:
+        path: Path, optional, the contract YAML file; the ``contract.yaml`` shipped next to this module
+            by default
+
+    Returns:
+        contract: dict, the parsed YAML (``contract_version``, ``formats``, ``types``, ``gate``, ...)
+    """
     with open(path) as fh:
         return yaml.safe_load(fh)
 
 
 def load_manifest(path: str | Path) -> Dict[str, Any]:
+    """
+    Read a plant's manifest.
+
+    Args:
+        path: str or Path, the manifest YAML file
+
+    Returns:
+        manifest: dict, the parsed YAML (``contract_version``, the root paths, ``sources``, ...)
+    """
     with open(path) as fh:
         return yaml.safe_load(fh)
 
 
 def _expand(value: Optional[str], env: Dict[str, str]) -> Optional[str]:
-    """Replace ``${VAR}`` with its value; an unset variable is left in place (reported later)."""
+    """
+    Replace each ``${VAR}`` in a value with its value from the environment.
+
+    An unset variable is left in place, so the caller can see it and report it later.
+
+    Args:
+        value: str or None, the text to expand
+        env: dict, the environment variables to look up
+
+    Returns:
+        expanded: str or None, the value with known variables replaced; None when the value is None
+    """
     if value is None:
         return None
     return _ENV_RE.sub(lambda m: env.get(m.group(1), m.group(0)), str(value))
 
 
 def sheet_names(path: str) -> List[str]:
-    """Sheet names of an Excel workbook, without reading its rows."""
+    """
+    Sheet names of an Excel workbook, without reading its rows.
+
+    Args:
+        path: str, the workbook file
+
+    Returns:
+        names: list of str, the sheet names in workbook order
+    """
     from openpyxl import load_workbook
     wb = load_workbook(path, read_only=True)
     try:
@@ -59,7 +95,19 @@ def sheet_names(path: str) -> List[str]:
 
 
 def read_header(path: str, sheet: Optional[str] = None) -> List[str]:
-    """Column names of a CSV, Excel or Parquet file (an Excel sheet when named), without reading rows."""
+    """
+    Column names of a CSV, Excel or Parquet file, without reading its rows.
+
+    Args:
+        path: str, the file; its extension (``.csv``, ``.xlsx``, ``.xls`` or ``.parquet``) picks the reader
+        sheet: str, optional, the Excel sheet to read; the first sheet when not given
+
+    Returns:
+        columns: list of str, the column names in file order
+
+    Raises:
+        ValueError: if the file extension is not one of the supported formats
+    """
     p = str(path).lower()
     if p.endswith(".parquet"):
         import pyarrow.parquet as pq
@@ -73,6 +121,15 @@ def read_header(path: str, sheet: Optional[str] = None) -> List[str]:
 
 
 def _as_list(v) -> List[str]:
+    """
+    A manifest value as a list of strings.
+
+    Args:
+        v: any, None, a single value, or a list or tuple of values
+
+    Returns:
+        values: list of str, empty for None, one item for a single value, else each item as a string
+    """
     if v is None:
         return []
     return [str(x) for x in v] if isinstance(v, (list, tuple)) else [str(v)]
@@ -80,7 +137,20 @@ def _as_list(v) -> List[str]:
 
 @dataclass
 class SourceCheck:
-    """Result of checking one manifest source."""
+    """
+    Result of checking one manifest source.
+
+    The source passes (``ok``) when it has no errors; warnings do not fail it.
+
+    Args:
+        label: str, the source's file, glob or list of files, for the report
+        type: str, the contract type the source declares
+        files: list of str, optional, the file paths the source resolves to
+        errors: list of str, optional, the problems that fail the check
+        warnings: list of str, optional, notes that do not fail the check
+        unchecked: bool, optional, True when the files are not reachable here (for example a root
+            path from an unset environment variable), so the headers were not read
+    """
     label: str
     type: str
     files: List[str] = field(default_factory=list)
@@ -90,11 +160,29 @@ class SourceCheck:
 
     @property
     def ok(self) -> bool:
+        """
+        Whether the source passed the check.
+
+        Returns:
+            ok: bool, True when there are no errors
+        """
         return not self.errors
 
 
 def _mapped_columns(src: Dict[str, Any]) -> List[str]:
-    """Every file column a source refers to: field mappings, attributes, normalization, identity."""
+    """
+    Every file column a source refers to.
+
+    Collects the columns named by the field mappings, the attributes and the normalization rules
+    (strip, flags, recoded values and the columns that member flags read). The ``sheet`` column and
+    the member flag names are left out, since ingest adds them and they are not in the file.
+
+    Args:
+        src: dict, one source of the manifest
+
+    Returns:
+        columns: list of str, the column names, without duplicates, in first-seen order
+    """
     cols: List[str] = []
     for v in (src.get("columns") or {}).values():
         cols.extend(_as_list(v))
@@ -110,6 +198,21 @@ def _mapped_columns(src: Dict[str, Any]) -> List[str]:
 
 
 def _source_files(src: Dict[str, Any], manifest: Dict[str, Any], env: Dict[str, str]) -> List[str]:
+    """
+    The file paths a source refers to.
+
+    The source's ``root`` picks the manifest root (``model`` for ``model_root``, ``anomaly`` for
+    ``anomaly_root``, else ``data_root``), with environment variables expanded. The files then come
+    from ``glob`` (matched on disk, sorted), ``files`` (a list of ``{file, ...}``) or ``file``.
+
+    Args:
+        src: dict, one source of the manifest
+        manifest: dict, the whole manifest, for its root paths
+        env: dict, the environment variables used to expand the root
+
+    Returns:
+        paths: list of str, the file paths; an unset variable stays as ``${VAR}`` in the path
+    """
     root_key = {"model": "model_root", "anomaly": "anomaly_root"}.get(src.get("root"), "data_root")
     root = _expand(manifest.get(root_key), env) or ""
     if "glob" in src:
@@ -121,6 +224,25 @@ def _source_files(src: Dict[str, Any], manifest: Dict[str, Any], env: Dict[str, 
 
 def check_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[str, Any],
                  env: Optional[Dict[str, str]] = None) -> SourceCheck:
+    """
+    Check one manifest source against the contract, reading file headers only.
+
+    First the mapping: the type must be known and built, every required field must be mapped (by a
+    column, a constant or a per-file value), a type without ``source_id`` needs an identity rule, and
+    every mapped name must be a field of the type. Then the files: they must exist, every mapped
+    column must be in each header (each sheet when ``sheets: all``), every identity hash field must be
+    a mapped field or a column, and every header column must be described. Files that are not
+    reachable here mark the source unchecked instead of failing it.
+
+    Args:
+        src: dict, one source of the manifest
+        manifest: dict, the whole manifest, for its root paths
+        contract: dict, the data contract
+        env: dict, optional, the environment variables for the root paths; ``os.environ`` by default
+
+    Returns:
+        result: SourceCheck, the files found, errors and warnings for this source
+    """
     env = dict(os.environ) if env is None else env
     label = src.get("file") or src.get("glob") or ", ".join(f["file"] for f in src.get("files", []))
     t = src.get("type", "")
@@ -198,6 +320,20 @@ def check_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[s
 
 def check_manifest(manifest: Dict[str, Any], contract: Optional[Dict[str, Any]] = None,
                    env: Optional[Dict[str, str]] = None) -> List[SourceCheck]:
+    """
+    Check every source of a manifest against the contract.
+
+    Args:
+        manifest: dict, the plant's manifest
+        contract: dict, optional, the data contract; the shipped ``contract.yaml`` by default
+        env: dict, optional, the environment variables for the root paths; ``os.environ`` by default
+
+    Returns:
+        results: list of SourceCheck, one per source, in manifest order
+
+    Raises:
+        ValueError: if the manifest's ``contract_version`` differs from the contract's
+    """
     contract = contract or load_contract()
     if manifest.get("contract_version") != contract.get("contract_version"):
         raise ValueError(f"manifest is for contract {manifest.get('contract_version')}, "
@@ -206,6 +342,16 @@ def check_manifest(manifest: Dict[str, Any], contract: Optional[Dict[str, Any]] 
 
 
 def report(results: List[SourceCheck]) -> str:
+    """
+    A plain-text report of the source checks.
+
+    Args:
+        results: list of SourceCheck, the output of ``check_manifest``
+
+    Returns:
+        text: str, one line per source (OK, FAIL or UNCHECKED) with its errors and notes below it,
+            then a closing line with the counts
+    """
     lines = []
     for r in results:
         state = "UNCHECKED" if r.unchecked and r.ok else ("OK" if r.ok else "FAIL")
@@ -220,6 +366,16 @@ def report(results: List[SourceCheck]) -> str:
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command-line entry point: check a manifest and print the report.
+
+    Args:
+        argv: list of str, the arguments; exactly one, the manifest path
+
+    Returns:
+        code: int, 0 when every source passed, 1 when any failed, 2 (after printing the usage) when
+            the arguments are wrong
+    """
     if len(argv) != 1:
         print(__doc__)
         return 2

@@ -1,15 +1,16 @@
-"""Load ingested records into the platform's stores through the protocol (phase 3).
+"""Load ingested records into the platform's stores through the protocol (phase 3 of the workflow).
 
 Reads the ingest output (``<run>/ingest/*.parquet``) and calls ``persist_many``: one graph node per
 record (no text) and one content entry per distinct text, embedded with the local Ollama model.
 
-``--content-scope`` limits which records' texts are embedded and stored now. Phase 3 uses
-``problem`` (the eSOMS problem entries: about 28,000 distinct texts, minutes); ``all`` embeds every
-distinct text (390,000 for eSOMS, about 45 minutes). Graph nodes are written for every record either
-way. The scope only defers embedding; a later run with a wider scope adds the rest, and texts
+``--content-scope`` limits which records' texts are embedded and stored now. ``problem`` keeps only
+the log entries the profile's problem filter keeps (for the first plant's export, about 28,000
+distinct texts, minutes); ``all`` embeds every distinct text (about 390,000 there, about 45
+minutes). Graph nodes are written for every record either way. The scope only defers embedding; a later run with a wider scope adds the rest, and texts
 already in Chroma are never embedded twice.
 
 Stores:
+
 - graph: Neo4j when ``NEO4J_URI`` is set (``NEO4J_USER``, ``NEO4J_PASSWORD``, ``NEO4J_DATABASE``),
   else the in-memory stand-in (nothing persists; a dry run of the gate and the journal);
 - content: Chroma in ``<run>/chroma``.
@@ -38,18 +39,51 @@ EMBED_MODEL = "nomic-embed-text"
 
 def ollama_embedder(model: str = EMBED_MODEL, url: str = "http://localhost:11434/api/embed",
                     batch: int = 128, retries: int = 3, pause: float = 5.0) -> Callable[[List[str]], np.ndarray]:
-    """Embed through the local Ollama server, resilient as in the eSOMS recurrence notebook (rc08):
-    retry a failed batch with a growing pause; if it still fails, embed one text at a time; a text
-    that cannot be embedded gets a zero vector (cosine 0 with everything, so it matches nothing).
-    ``embed.failed`` counts those texts."""
+    """
+    An embedding function that calls the local Ollama server.
+
+    It is built to survive a flaky server: a failed batch is retried with a growing pause; if it still
+    fails, its texts are embedded one at a time; a text that cannot be embedded gets a zero vector
+    (cosine 0 with everything, so it matches nothing). ``embed.failed`` counts those texts.
+
+    Args:
+        model: str, optional, the Ollama embedding model
+        url: str, optional, the Ollama embed endpoint
+        batch: int, optional, the number of texts sent per request
+        retries: int, optional, the attempts per batch before falling back to one text at a time
+        pause: float, optional, the base pause in seconds; attempt k waits ``pause * k``
+
+    Returns:
+        embed: callable, takes a list of str and returns a float32 numpy array of shape
+            (number of texts, dimension) with unit-length rows; its ``failed`` attribute counts the
+            texts that got a zero vector
+    """
     import urllib.error
 
     def _post(chunk):
+        """
+        Send one request to the embed endpoint.
+
+        Args:
+            chunk: list of str, the texts
+
+        Returns:
+            embeddings: list of list of float, one vector per text
+        """
         req = urllib.request.Request(url, data=json.dumps({"model": model, "input": chunk, "truncate": True}).encode(),
                                      headers={"Content-Type": "application/json"})
         return json.load(urllib.request.urlopen(req, timeout=600))["embeddings"]
 
     def _batch(chunk):
+        """
+        Embed one batch, retrying, then falling back to one text at a time.
+
+        Args:
+            chunk: list of str, the texts
+
+        Returns:
+            embeddings: list, one vector per text, or None for a text that could not be embedded
+        """
         for attempt in range(retries):
             try:
                 return _post(chunk)
@@ -65,6 +99,16 @@ def ollama_embedder(model: str = EMBED_MODEL, url: str = "http://localhost:11434
         return out
 
     def embed(texts: List[str]) -> np.ndarray:
+        """
+        Embed texts in batches and normalize each vector to unit length.
+
+        Args:
+            texts: list of str, the texts to embed
+
+        Returns:
+            vectors: numpy.ndarray, float32, shape (len(texts), dimension); a zero row for each text
+                that could not be embedded (dimension 768 when none could)
+        """
         out = []
         for s in range(0, len(texts), batch):
             out.extend(_batch(texts[s:s + batch]))
@@ -77,8 +121,19 @@ def ollama_embedder(model: str = EMBED_MODEL, url: str = "http://localhost:11434
 
 
 def problem_mask(df: pd.DataFrame, profile) -> pd.Series:
-    """Records whose (site, text) the profile's problem filter keeps (method A3), for the
-    ``problem`` content scope. Uses the method itself, not a notebook."""
+    """
+    Which log entries the profile's problem filter keeps, for the ``problem`` content scope.
+
+    Runs the problem-filter method (A3) itself on the records and marks each record whose
+    (site, text) pair the method keeps.
+
+    Args:
+        df: pandas.DataFrame, operator log records with ``site`` and ``text`` columns
+        profile: Profile, the plant profile with the problem filter
+
+    Returns:
+        mask: pandas.Series, bool, True for a kept record, on the same index as ``df``
+    """
     from .methods.core import _a3
     from .runner import Context
     ctx = Context(run_dir="", run_id="scope", profile=profile, records={"operator_log": df})
@@ -89,6 +144,22 @@ def problem_mask(df: pd.DataFrame, profile) -> pd.Series:
 
 def make_platform(run_dir: str, run_id: str, embed: Optional[Callable] = None,
                   embed_model: str = EMBED_MODEL) -> Platform:
+    """
+    Build the platform for a run: graph store, content store and protocol.
+
+    The graph is Neo4j when ``NEO4J_URI`` is set (with ``NEO4J_USER``, ``NEO4J_PASSWORD`` and
+    ``NEO4J_DATABASE``), with the schema's constraints applied; otherwise an in-memory graph. The
+    content store is Chroma in ``<run>/chroma``.
+
+    Args:
+        run_dir: str, the run folder
+        run_id: str, the id of this run
+        embed: callable, optional, the embedding function for texts
+        embed_model: str, optional, the embedding model name recorded by the content store
+
+    Returns:
+        platform: Platform, ready to persist records
+    """
     if os.environ.get("NEO4J_URI"):
         graph = Neo4jGraph(os.environ["NEO4J_URI"], os.environ.get("NEO4J_USER", "neo4j"),
                            os.environ.get("NEO4J_PASSWORD", ""), os.environ.get("NEO4J_DATABASE"))
@@ -106,7 +177,18 @@ STREAM_ROWS = 50_000          # a source larger than this is read and persisted 
 
 
 def _chunks(t: str, by_type: dict, paths: dict):
-    """Records of one type, whole when small, else in pieces (each file read by row groups)."""
+    """
+    The records of one type, whole when small, else in pieces.
+
+    Args:
+        t: str, the contract type
+        by_type: dict, type to the list of tables already read whole
+        paths: dict, type to the list of parquet files, read in batches of ``STREAM_ROWS`` rows when
+            the type is not in ``by_type``
+
+    Returns:
+        chunks: iterator of pandas.DataFrame, one table when the type was read whole, else one per batch
+    """
     if t in by_type:
         yield pd.concat(by_type[t], ignore_index=True)
         return
@@ -119,9 +201,28 @@ def _chunks(t: str, by_type: dict, paths: dict):
 
 def load(run_dir: str, content_scope: Optional[str] = None, run_id: Optional[str] = None,
          profile_path: Optional[str] = None) -> dict:
-    """Persist every ingested source: nodes (one per canonical concept), then structural relations,
-    then text into Chroma (``content_scope``: ``all``, ``problem`` or ``none``; default from the profile's
-    ``embeddings.scope``)."""
+    """
+    Persist every ingested source into the graph and content stores.
+
+    First any journal entries an earlier run left incomplete are finished. Then nodes are written,
+    one per canonical concept, structural types first so text records can link to them; texts go to
+    Chroma along with them, limited by the content scope. A record missing a field its node type
+    requires is set aside and counted. Then the structural relations stated by the records are
+    written. The load report is saved as ``load_report.json`` in the run.
+
+    Args:
+        run_dir: str, the run folder holding the ingest output
+        content_scope: str, optional, ``all``, ``problem`` or ``none``; the profile's
+            ``embeddings.scope`` (else ``problem``) by default
+        run_id: str, optional, the id of this run; a ``load-<timestamp>`` id by default
+        profile_path: str, optional, the plant profile; the default profile alone when not given
+
+    Returns:
+        report: dict, ``run_id``, ``graph`` (the store class name), ``replayed``, ``scope``,
+            ``sources`` (per type: nodes, content, embedded now, batches, seconds and counts),
+            ``relations``, ``graph_nodes``, ``content_entries``, ``journal`` and
+            ``texts_not_embedded``
+    """
     from .profile import load_profile
     from ..protocol import Envelope
     run_id = run_id or time.strftime("load-%Y%m%d-%H%M%S")
@@ -194,6 +295,16 @@ def load(run_dir: str, content_scope: Optional[str] = None, run_id: Optional[str
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command-line entry point: load a run and print its report as JSON.
+
+    Args:
+        argv: list of str, the arguments: the run folder, then optional ``--profile`` and
+            ``--content-scope``
+
+    Returns:
+        code: int, 0
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir")
     ap.add_argument("--profile", default=None)

@@ -1,8 +1,7 @@
 # Plant data contract: the record types the plant-dashboard workflow accepts.
 #
 # General and plant-neutral: it ships with DACKAR. A plant supplies files plus a manifest
-# (manifests/*.yaml) that maps its files and columns onto these types. Plan:
-# knowledge_platform/dec_04/plant_dashboard_pipeline_plan.md, section 6.
+# (manifests/*.yaml) that maps its files and columns onto these types.
 #
 # Per type:
 #   kg_node      the KG schema node this type is projected to (knowledge_graph/schemas/*.toml);
@@ -15,13 +14,13 @@
 # In a manifest, a field is filled from a column (columns:), a constant for the whole source
 # (constants:, for example a single-site plant), or a per-file value (files: [{file, unit}]).
 #
-# Canonical id: {source_type}:{doc_type}:{source_id}  (platform rule, cross_project_analysis.md §2e).
+# Canonical id: {source_type}:{doc_type}:{source_id}  (a platform rule).
 
 contract_version: "0.1"
 
 formats:
   accepted: [csv, xlsx, parquet]
-  later: [pdf, docx, txt]          # through the licensing parsers once merged (plan, section 2 risks)
+  later: [pdf, docx, txt]          # through the licensing parsers once merged
   one_type_per_file: true          # a file or sheet holds one record type
 
 field_kinds: [id, datetime, date, string, text, category, flag, number, ref]
@@ -93,7 +92,7 @@ types:
       equipment_ref: {required: false, kind: ref}
 
   equipment_master:
-    description: Equipment list. A list with no relations is a minimal MBSE model (§2e).
+    description: Equipment list. A list with no relations is a minimal MBSE model.
     kg_node: element_usage
     text: false
     fields:
@@ -163,5 +162,5 @@ schema_gaps:
   - "operator_log has no KG node. Proposal: a log_entry node in documentSchema.toml or a new logSchema.toml"
   - "outage_instance requires outage_type and status, which outage reports may not carry"
   - "work_order requires status, from a 4-value list; plant status codes need a mapping, with the raw value kept"
-  - "element_usage requires name; provisional equipment found in text (rule §2f-1) has only a tag and a description"
-  - "derived concepts (issue clusters, work-order threads, rule §2f-2) have no node type yet"
+  - "element_usage requires name; equipment found only in text (provisional until a list or model names it) has only a tag and a description"
+  - "derived concepts (issue clusters, work-order threads) have no node type yet"

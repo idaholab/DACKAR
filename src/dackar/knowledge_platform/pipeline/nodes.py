@@ -4,10 +4,11 @@ One function per contract type turns ingested records into rows for one KG label
 label requires (``knowledge_graph/schemas``) and plant codes mapped onto the schema's controlled lists
 (the raw code is always kept, as ``raw_<field>``). Mappings come from the plant profile (``codes``).
 
-Projection rules (plan section 7):
+Projection rules:
+
 - **one node per canonical concept.** An equipment list or a monitored-variable list can repeat an id
   across rows (unit-collapsed tags; a variable tied to two pieces of equipment). The node takes the
-  first row per id, as the sep_11 KG builder did; every row stays an ingest record.
+  first row per id; every row stays an ingest record.
 - **structural relations come from the records**, written after all nodes exist, so the gate's endpoint
   check passes: system and equipment composition, topology links, variable-to-equipment, anomaly-to-
   variable. Their envelope basis is ``source_record``.
@@ -28,6 +29,19 @@ _DROP = {"text", "author"}
 
 
 def _map(series: pd.Series, mapping: Dict[str, str], default: Optional[str] = None) -> pd.Series:
+    """
+    Map plant codes onto a schema's controlled list.
+
+    Values and mapping keys are compared after trimming spaces.
+
+    Args:
+        series: pandas.Series, the raw codes
+        mapping: dict, raw code to schema value
+        default: str, optional, the value for a code that is missing or not in the mapping
+
+    Returns:
+        values: pandas.Series, the mapped value per row
+    """
     s = series.astype("string").str.strip()
     m = {str(k).strip(): v for k, v in (mapping or {}).items()}
     out = s.map(lambda v: m.get(v, default) if isinstance(v, str) else default)
@@ -35,13 +49,47 @@ def _map(series: pd.Series, mapping: Dict[str, str], default: Optional[str] = No
 
 
 def _base(df: pd.DataFrame, extra: List[str]) -> pd.DataFrame:
+    """
+    The columns every node keeps, plus some extra ones, when present.
+
+    Args:
+        df: pandas.DataFrame, the canonical records
+        extra: list of str, more columns to keep
+
+    Returns:
+        rows: pandas.DataFrame, a copy with ``canonical_id``, ``date``, ``site``, ``unit``,
+            ``text_hash``, ``has_text``, ``source_file``, ``source_row`` and the extra columns, each
+            only when ``df`` has it
+    """
     keep = [c for c in ["canonical_id", "date", "site", "unit", "text_hash", "has_text", "source_file", "source_row"]
             + extra if c in df.columns]
     return df[keep].copy()
 
 
 def node_rows(type_: str, df: pd.DataFrame, codes: Dict[str, Any]) -> Tuple[pd.DataFrame, Dict[str, int]]:
-    """(rows for persist_many, counts) for one contract type. ``text`` and ``text_hash`` stay for content."""
+    """
+    Node rows for one contract type, ready for ``persist_many``.
+
+    Each type has its own rule: which fields go on the node, which plant codes are mapped through the
+    profile (the raw value is kept as ``raw_<field>``), and which required fields get a stand-in
+    value. Equipment, system and monitored-variable lists keep the first row per ``source_id`` and get
+    a ``{source_type}:element:<tag>`` or ``{source_type}:variable:<id>`` canonical id. For text types,
+    ``text`` and ``text_hash`` stay on the rows for the content store.
+
+    Args:
+        type_: str, the contract type
+        df: pandas.DataFrame, the canonical records of that type
+        codes: dict, the profile's ``codes`` block, mappings by type
+
+    Returns:
+        tuple: (rows, stats)
+
+            - rows: pandas.DataFrame, one row per node
+            - stats: dict, counts such as ``rows_collapsed`` or ``status unmapped``
+
+    Raises:
+        ValueError: if the type has no node rule
+    """
     c = (codes or {}).get(type_, {})
     stats: Dict[str, int] = {}
     if type_ == "operator_log":
@@ -111,17 +159,37 @@ def node_rows(type_: str, df: pd.DataFrame, codes: Dict[str, Any]) -> Tuple[pd.D
 
 
 def element_id(source_type: str, tag: str) -> str:
+    """
+    The canonical id of an equipment or system node.
+
+    Args:
+        source_type: str, the source type, the first part of the record's canonical id
+        tag: str, the equipment or system tag
+
+    Returns:
+        canonical_id: str, ``{source_type}:element:{tag}``
+    """
     return f"{source_type}:element:{tag}"
 
 
 def structural_edges(records: Dict[str, List[pd.DataFrame]], codes: Dict[str, Any]
                      ) -> List[Tuple[str, str, str, List[Tuple[str, str, Dict[str, Any]]]]]:
-    """Relations stated by the structural records: (relation, from_label, to_label, pairs).
+    """
+    Relations stated by the structural records.
 
     Each (relation, from_label, to_label) appears **once**, with every edge pooled from all sources.
     ``assert_relations`` replaces a producer's earlier edges of a relation, so writing one relation in
     two calls (system composition from one file, topology composition from another) would make the
-    second call delete the first call's edges."""
+    second call delete the first call's edges. An edge stated twice keeps its first attributes.
+
+    Args:
+        records: dict, contract type to the list of tables of that type
+        codes: dict, the profile's ``codes`` block, for the topology relation mapping
+
+    Returns:
+        relations: list of tuple, each ``(relation, from_label, to_label, pairs)`` where ``pairs`` is a
+            list of ``(from_id, to_id, attrs)``
+    """
     pooled: Dict[Tuple[str, str, str], Dict[Tuple[str, str], Dict[str, Any]]] = {}
     for rel, fl, tl, pairs in _structural_edges(records, codes):
         bucket = pooled.setdefault((rel, fl, tl), {})
@@ -131,6 +199,22 @@ def structural_edges(records: Dict[str, List[pd.DataFrame]], codes: Dict[str, An
 
 
 def _structural_edges(records, codes):
+    """
+    Relations stated by the structural records, one group per source table, not yet pooled.
+
+    Topology edges link elements, with the relation mapped from the raw type through the profile
+    (``references_element_usage`` when unmapped) and the raw type and medium kept as attributes.
+    Monitored variables give ``monitors`` edges to their equipment, and anomalies give
+    ``detected_by`` edges to their variable.
+
+    Args:
+        records: dict, contract type to the list of tables of that type
+        codes: dict, the profile's ``codes`` block
+
+    Returns:
+        relations: list of tuple, each ``(relation, from_label, to_label, pairs)`` where ``pairs`` is a
+            list of ``(from_id, to_id, attrs)``; one relation can appear several times
+    """
     out = []
     topo_map = (codes or {}).get("topology_edge", {}).get("relation", {})
     for df in records.get("topology_edge", []):

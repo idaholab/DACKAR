@@ -34,6 +34,20 @@ PAGE = PANEL_DIR / "page.html"
 
 @dataclass
 class Panel:
+    """
+    One dashboard panel, as read from its folder.
+
+    Args:
+        name: str, the folder name
+        needs: list, the findings it needs (method codes, or ``code:mode``)
+        order: int, its place on the page
+        key: str or None, its key in the page data; None when the page builder fills its data
+        data: callable or None, ``data(F, profile, sites, text)`` returning its data, or None
+        mark: str or None, a fixed section mark, or None to number it
+        subof: str or None, the panel it is a sub-section of, or None
+        html: str, its section (``panel.html``)
+        js: str, its script (``panel.js``), empty when it has none
+    """
     name: str
     needs: List[str]
     order: int
@@ -46,7 +60,17 @@ class Panel:
 
 
 def load_panels(root: Path = PANEL_DIR) -> Dict[str, Panel]:
-    """Every panel folder, in page order (``ORDER``)."""
+    """
+    Every panel folder, in page order (``ORDER``).
+
+    A folder is a panel when it holds a ``panel.py``; its module is imported from that file.
+
+    Args:
+        root: Path, optional, the folder that holds the panel folders
+
+    Returns:
+        panels: dict, panel name to Panel, in page order
+    """
     out = []
     for d in sorted(p for p in root.iterdir() if (p / "panel.py").exists()):
         spec = importlib.util.spec_from_file_location(f"dackar_panel_{d.name}", d / "panel.py")
@@ -79,13 +103,33 @@ PERSON_NAME_RE = re.compile(r"\b[A-Z][a-z]+ [A-Z][a-z]+(?= is the dedicated| was
 
 
 def mask(text: str, maxlen: int = 260) -> str:
+    """
+    A text with personnel ids and names masked, spaces collapsed, and cut to a length.
+
+    Args:
+        text: str, the text
+        maxlen: int, optional, the longest text to return; a longer one is cut and ends in an ellipsis
+
+    Returns:
+        text: str, ids become ``[id]`` and names ``[name]``
+    """
     t = PERSON_NAME_RE.sub("[name]", PERSON_ID_RE.sub("[id]", str(text)))
     t = re.sub(r"\s+", " ", t).strip()
     return t if len(t) <= maxlen else t[: maxlen - 1].rstrip() + "…"
 
 
 def load_findings(run_dir: str) -> Dict[str, Any]:
-    """The latest findings file per method code (``artifacts/findings/<code>_<producer>.json``)."""
+    """
+    The latest findings file per method code (``artifacts/findings/<code>_<producer>.json``).
+
+    Files are read oldest first, so for a code with several files the newest one wins.
+
+    Args:
+        run_dir: str, the run folder
+
+    Returns:
+        findings: dict, method code to its findings
+    """
     out: Dict[str, Any] = {}
     files = sorted(glob.glob(os.path.join(run_dir, "artifacts", "findings", "*.json")), key=os.path.getmtime)
     for f in files:
@@ -94,19 +138,46 @@ def load_findings(run_dir: str) -> Dict[str, Any]:
 
 
 class TextSource:
-    """Sample texts by hash from the content store, masked; counts how many were missing."""
+    """
+    Sample texts by hash from the content store, masked; counts how many were missing.
+
+    Texts are fetched in advance with ``prefetch``, then read by calling the object with a hash.
+
+    Args:
+        content: InMemoryContent or ChromaContent, the content store (rows keyed by text hash)
+        maxlen: int, optional, the default longest text to return
+    """
 
     def __init__(self, content, maxlen: int = 220):
         self.content, self.maxlen, self.missing = content, maxlen, 0
         self._cache: Dict[str, str] = {}
 
     def prefetch(self, hashes: List[str]) -> None:
+        """
+        Fetch and keep the texts for these hashes, in batches of 5000.
+
+        Hashes already kept are not fetched again; hashes not in the store are left out.
+
+        Args:
+            hashes: list, the text hashes
+        """
         need = [h for h in dict.fromkeys(hashes) if h not in self._cache]
         for s in range(0, len(need), 5000):
             for h, row in self.content.get(need[s:s + 5000]).items():
                 self._cache[h] = row["text"]
 
     def __call__(self, h: str, maxlen: Optional[int] = None) -> str:
+        """
+        The masked text for a hash.
+
+        Args:
+            h: str, the text hash
+            maxlen: int, optional, the longest text to return; the default length when not given
+
+        Returns:
+            text: str, the masked text, or ``(text not in the store)`` when the hash was not
+                fetched (counted in ``missing``)
+        """
         if h not in self._cache:
             self.missing += 1
             return "(text not in the store)"
@@ -114,7 +185,24 @@ class TextSource:
 
 
 def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
-    """The page data object, from findings: the page-wide parts here, each panel's part from its folder."""
+    """
+    The page data object, from findings: the page-wide parts here, each panel's part from its folder.
+
+    The sites come from A1b when it ran, else from A1. The headline counts come from A1b, or from
+    A1 when A1b did not run. A panel's ``data`` is called only when its findings exist and its key
+    is not filled yet; a None result leaves the key out.
+
+    Args:
+        F: dict, the findings, keyed by method code
+        profile: Profile, the plant profile
+        text: TextSource, the sample texts by hash
+
+    Returns:
+        D: dict, the page data: ``generated``, ``site_names``, ``sites``, ``headline`` (when A1 or
+            A1b ran), ``coverage``, the A1b site comparison (``practice``, ``content``, ``years``,
+            ``trend``) when it ran, each panel's data under its key, ``coverage_rows``, ``text``,
+            ``chips``, ``method`` and an empty ``panels_skipped`` (filled by ``render``)
+    """
     sites_names = profile.get("sites") or {}
     D: Dict[str, Any] = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                          "site_names": sites_names, "panels_skipped": []}
@@ -153,7 +241,15 @@ def build_data(F: Dict[str, Any], profile, text: TextSource) -> Dict[str, Any]:
 
 
 def _coverage_rows(D: Dict[str, Any]) -> List[List[Any]]:
-    """[label, count, what] per reading scope on the page; CV.all is the denominator."""
+    """
+    One row per reading scope on the page; ``CV.all`` is the denominator.
+
+    Args:
+        D: dict, the page data (``coverage``, and the panel data it looks for)
+
+    Returns:
+        rows: list, ``[label, count, what]`` per scope shown on the page
+    """
     CV, rows = D.get("coverage") or {}, []
     if CV.get("all"):
         rows.append(["Counts and logging practice", CV["all"], "every log entry"])
@@ -170,6 +266,20 @@ def _coverage_rows(D: Dict[str, Any]) -> List[List[Any]]:
 
 
 def _page_text(D: Dict[str, Any], profile) -> Dict[str, str]:
+    """
+    The page wording: ``DEFAULT_TEXT`` with the profile's ``dashboard.text`` over it, filled in.
+
+    Each string has its ``{entries}``, ``{distinct}``, ``{pct_distinct}``, ``{work_orders}``,
+    ``{sites}``, ``{year_first}``, ``{year_last}`` and ``{recurrence}`` placeholders filled from
+    the headline and coverage counts.
+
+    Args:
+        D: dict, the page data (``headline``, ``coverage``)
+        profile: Profile, the plant profile
+
+    Returns:
+        text: dict, text key (``eyebrow``, ``h1``, ``lead``, ...) to its wording
+    """
     H, CV = D.get("headline") or {}, D.get("coverage") or {}
     vals = {"entries": f"{H.get('entries', 0):,}", "distinct": f"{H.get('distinct', 0):,}",
             "pct_distinct": round(100 * H["distinct"] / H["entries"]) if H.get("entries") else 0,
@@ -181,7 +291,15 @@ def _page_text(D: Dict[str, Any], profile) -> Dict[str, str]:
 
 
 def _chips(D: Dict[str, Any]) -> List[List[str]]:
-    """Headline numbers, from what is on the page."""
+    """
+    Headline numbers, from what is on the page.
+
+    Args:
+        D: dict, the page data
+
+    Returns:
+        chips: list, ``[number, label]`` per headline number, the number already formatted
+    """
     H, out = D.get("headline") or {}, []
     if H.get("entries"):
         out += [[f"{H['entries']:,}", "log entries"], [f"{H['distinct']:,}", "distinct entries"]]
@@ -202,7 +320,18 @@ def _chips(D: Dict[str, Any]) -> List[List[str]]:
 
 
 def _method_bullets(D: Dict[str, Any], F: Dict[str, Any], profile) -> List[str]:
-    """How to read the page: one bullet per method that ran, in plain words."""
+    """
+    How to read the page: one bullet per method that ran, in plain words.
+
+    Args:
+        D: dict, the page data (with ``text`` already set)
+        F: dict, the findings, keyed by method code
+        profile: Profile, the plant profile (``dashboard.problem_scope``)
+
+    Returns:
+        bullets: list, one HTML string per bullet; the last one always says personnel
+            identifiers are masked
+    """
     H, b = D.get("headline") or {}, []
     src = (D.get("text") or {}).get("source", DEFAULT_TEXT["source"])
     if H.get("entries"):
@@ -246,6 +375,15 @@ def _method_bullets(D: Dict[str, Any], F: Dict[str, Any], profile) -> List[str]:
 
 
 def _hashes(F: Dict[str, Any]) -> List[str]:
+    """
+    The text hashes of every sample the panels show (A7's worked example, A9's issues, A5's top rows).
+
+    Args:
+        F: dict, the findings, keyed by method code
+
+    Returns:
+        hashes: list, the text hashes, possibly with repeats
+    """
     out = [x["text_hash"] for x in (F.get("A7") or {}).get("worked_example", {}).get("samples", [])]
     out += [x["text_hash"] for i in (F.get("A9") or {}).get("issue_list", []) for x in i.get("samples", [])]
     out += [x["text_hash"] for rows in (F.get("A5") or {}).get("top", {}).values() for r in rows for x in r.get("samples", [])]
@@ -253,7 +391,19 @@ def _hashes(F: Dict[str, Any]) -> List[str]:
 
 
 def _have(F: Dict[str, Any], need: str) -> bool:
-    """A need is a method code, or ``code:mode`` for a method that ran in a given mode (A5)."""
+    """
+    Whether a panel's need is met by the findings.
+
+    A need is a method code, or ``code:mode`` for a method that ran in a given mode (A5). A
+    finding with no ``mode`` counts as ``tag_shape``.
+
+    Args:
+        F: dict, the findings, keyed by method code
+        need: str, a method code or ``code:mode``
+
+    Returns:
+        have: bool, True when the method ran (in that mode, when one is given)
+    """
     code, _, mode = need.partition(":")
     if code not in F:
         return False
@@ -261,18 +411,48 @@ def _have(F: Dict[str, Any], need: str) -> bool:
 
 
 def _missing(F: Dict[str, Any], p: Panel) -> List[str]:
+    """
+    The needs of a panel that the findings do not meet.
+
+    Args:
+        F: dict, the findings, keyed by method code
+        p: Panel, the panel
+
+    Returns:
+        missing: list, the unmet needs, empty when the panel can be shown
+    """
     return [m for m in p.needs if not _have(F, m)]
 
 
 def _order(names: List[str], profile) -> List[str]:
-    """The profile's ``dashboard.panel_order`` first, in its order; then the other panels, in page order."""
+    """
+    The profile's ``dashboard.panel_order`` first, in its order; then the other panels, in page order.
+
+    Args:
+        names: list, the panel names, in page order
+        profile: Profile, the plant profile
+
+    Returns:
+        names: list, the panel names in the order they go on the page; names in
+            ``dashboard.panel_order`` that are not panels are dropped
+    """
     first = [p for p in ((profile.get("dashboard") or {}).get("panel_order") or []) if p in names]
     return first + [p for p in names if p not in first]
 
 
 def _marks(shown: List[str]) -> Dict[str, str]:
-    """Section marks from the panels shown: the coverage panel is 0, the rest 1, 2, ...; a sub-section
-    (``SUBOF``) right after its parent gets the parent's mark and a letter ("6b")."""
+    """
+    Section marks from the panels shown.
+
+    A panel with a fixed ``MARK`` keeps it; the coverage panel is 0; the rest are numbered 1, 2, ...
+    A sub-section (``SUBOF``) shown right after its parent gets the parent's mark and a letter ("6b").
+
+    Args:
+        shown: list, the names of the panels shown, in page order
+
+    Returns:
+        marks: dict, panel name to its section mark
+    """
     out, n, prev = {}, 0, None
     for name in shown:
         p = PANELS[name]
@@ -290,6 +470,22 @@ def _marks(shown: List[str]) -> Dict[str, str]:
 
 
 def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> str:
+    """
+    The self-contained HTML page: the frame with the panels shown, their scripts and the page data.
+
+    A panel is shown when its needs are met and, when it has a key, its data is in ``D``; the others
+    are listed in ``D["panels_skipped"]`` with what they miss (set here, before the data is written
+    into the page). The page title is the ``h1`` text (else ``dashboard.title``) up to its first colon.
+
+    Args:
+        D: dict, the page data (``build_data``); ``panels_skipped`` is filled here
+        F: dict, the findings, keyed by method code
+        profile: Profile, the plant profile (``dashboard.panel_order``, ``dashboard.title``)
+        page: Path, optional, the page frame
+
+    Returns:
+        html: str, the page
+    """
     skipped, shown = [], []
     for name in _order(list(PANELS), profile):
         p = PANELS[name]
@@ -315,8 +511,26 @@ def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> 
 
 def present(run_dir: str, profile_path: str, out_path: Optional[str] = None,
             findings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Build the page from ``findings`` (one run's, as ``run.py`` passes them), else from the latest
-    findings files on disk."""
+    """
+    Build the page from ``findings`` (one run's, as ``run.py`` passes them), else from the latest
+    findings files on disk.
+
+    Sample texts are fetched from the run's content store (``make_platform``). The page is written
+    to ``out_path``, by default ``<run_dir>/artifacts/dashboard.html``. An assertion stops the build
+    if the page refers to the web (an ``http://`` address before its first script, or any
+    ``https://`` address), so the page stays self-contained.
+
+    Args:
+        run_dir: str, the run folder
+        profile_path: str or None, the plant profile file; None for the default profile
+        out_path: str, optional, where to write the page
+        findings: dict, optional, the findings, keyed by method code; read from disk when not given
+
+    Returns:
+        result: dict, ``out`` (the page path), ``bytes``, ``panels_skipped``,
+            ``samples_missing_text`` (samples whose text was not in the store) and ``findings``
+            (the method codes used)
+    """
     from .load import make_platform
     profile = load_profile(profile_path)
     F = findings if findings is not None else load_findings(run_dir)
@@ -335,6 +549,15 @@ def present(run_dir: str, profile_path: str, out_path: Optional[str] = None,
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command line: build the page and print the result.
+
+    Args:
+        argv: list, ``<run_dir> <profile.yaml> [out.html]``
+
+    Returns:
+        code: int, 0 when the page is built, 2 (after printing the usage) for wrong arguments
+    """
     if len(argv) not in (2, 3):
         print(__doc__)
         return 2

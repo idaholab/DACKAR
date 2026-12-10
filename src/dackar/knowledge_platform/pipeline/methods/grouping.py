@@ -1,6 +1,7 @@
 """Semantic recurrence: group problem entries that mean the same thing, logged at least a gap apart.
 
-Steps (ported from the eSOMS recurrence notebook, cells rc07 to rc12, so results are unchanged):
+Steps (ported from the first plant's recurrence analysis, so results are unchanged):
+
 1. **normalize** each entry: uppercase; dates, times, work orders and numbers masked; personnel ids
    removed; equipment tags masked when ``recurrence.mask_tags``; lowercase;
 2. **embed** each distinct normalized text with the local embedding model, unit length; vectors are
@@ -35,6 +36,22 @@ OLLAMA_URL = "http://localhost:11434/api/embed"
 
 
 def normalize(s: str, p, mask_tags: bool) -> str:
+    """
+    Normalized form of one entry, so entries that differ only in dates, numbers or ids compare equal.
+
+    The text is uppercased; the profile patterns ``date`` and ``time`` become ``DATE`` and ``TIME``,
+    ``wo`` (when present) becomes ``WORKORDER``, ``person`` (when present) is removed, and ``tag``
+    becomes ``EQUIP`` when ``mask_tags`` is set and the pattern exists. Any remaining number becomes
+    ``N``, runs of white space collapse to one space, and the result is lowercased.
+
+    Args:
+        s: str, the entry text
+        p: Profile, the plant profile, read for its compiled patterns
+        mask_tags: bool, whether equipment tags are masked too
+
+    Returns:
+        text: str, the normalized, lowercase text
+    """
     s = s.upper()
     s = p.re("date").sub(" DATE ", s)
     s = p.re("time").sub(" TIME ", s)
@@ -49,14 +66,39 @@ def normalize(s: str, p, mask_tags: bool) -> str:
 
 
 def _post(model: str, chunk: List[str]) -> List[List[float]]:
+    """
+    Embed a batch of texts with one call to the local Ollama embedding endpoint.
+
+    Texts longer than the model's context are truncated by the server. Network errors are not caught.
+
+    Args:
+        model: str, the embedding model name
+        chunk: list, the texts to embed
+
+    Returns:
+        embeddings: list, one list of floats per text, in order
+    """
     req = urllib.request.Request(OLLAMA_URL, data=json.dumps({"model": model, "input": chunk, "truncate": True}).encode(),
                                  headers={"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=600))["embeddings"]
 
 
 def _embed_batch(model: str, chunk: List[str], retries: int = 3) -> List:
-    """Retry a failed batch with a growing pause; then embed one at a time; a text that still fails
-    gets no vector (None), later a zero vector that links to nothing."""
+    """
+    Embed a batch, retrying on network errors, then one text at a time.
+
+    A failed batch is retried ``retries`` times with a pause of 5, 10, 15 seconds and so on. If it still
+    fails, each text is embedded on its own; a text that still fails gets no vector (None), which
+    ``vectors`` later turns into a zero vector that links to nothing.
+
+    Args:
+        model: str, the embedding model name
+        chunk: list, the texts to embed
+        retries: int, optional, how many times the whole batch is tried
+
+    Returns:
+        embeddings: list, one list of floats (or None for a text that failed) per text, in order
+    """
     for attempt in range(retries):
         try:
             return _post(model, chunk)
@@ -73,7 +115,25 @@ def _embed_batch(model: str, chunk: List[str], retries: int = 3) -> List:
 
 def vectors(texts: pd.Index, model: str, mask_tags: bool, cache_dir: str, batch: int = 128,
             save_every: int = 2000) -> np.ndarray:
-    """One unit vector per text in ``texts``, from the run cache, embedding only what is missing."""
+    """
+    One unit vector per text in ``texts``, from the run cache, embedding only what is missing.
+
+    The cache files ``vectors_<key>.npy`` and ``index_<key>.json`` in ``cache_dir`` are keyed by the
+    model and the masking setting; each text is found by the sha1 of the text. Missing texts are
+    embedded in batches and the cache is saved every ``save_every`` new vectors and at the end, so a
+    stopped run resumes. A text the model could not embed gets a zero vector.
+
+    Args:
+        texts: pd.Index, the distinct normalized texts
+        model: str, the embedding model name
+        mask_tags: bool, the masking setting the texts were normalized with (part of the cache key)
+        cache_dir: str, the run's cache folder
+        batch: int, optional, texts per embedding call
+        save_every: int, optional, new vectors to collect before the cache is written
+
+    Returns:
+        V: np.ndarray, float32 array of shape (len(texts), dim), row i the unit vector of ``texts[i]``
+    """
     key = hashlib.sha1((model + "|" + str(mask_tags) + "|").encode()).hexdigest()[:8]
     vec_path, idx_path = os.path.join(cache_dir, f"vectors_{key}.npy"), os.path.join(cache_dir, f"index_{key}.json")
     V, keys = (np.load(vec_path), json.load(open(idx_path))) if os.path.exists(vec_path) and os.path.exists(idx_path) \
@@ -106,7 +166,26 @@ def vectors(texts: pd.Index, model: str, mask_tags: bool, cache_dir: str, batch:
 
 
 def links(E: pd.DataFrame, Vn: np.ndarray, top_k: int, threshold: float, min_gap_days: int) -> pd.DataFrame:
-    """(site, i, j, sim) between distinct normalized texts ``i < j`` of one site."""
+    """
+    Links between distinct normalized texts of one site that mean the same thing and recur.
+
+    For each site, each normalized text is compared with every other one of that site (cosine
+    similarity, by matrix product of unit vectors, in blocks of 4096 rows) and its ``top_k`` nearest are
+    kept. A pair is linked when its similarity is at least ``threshold`` and the larger of the two gaps
+    between the first date of one and the last date of the other is at least ``min_gap_days``.
+
+    Args:
+        E: pd.DataFrame, the problem units with columns ``site``, ``vi`` (row in ``Vn``) and ``dates``
+            (sorted list of dates for each unit)
+        Vn: np.ndarray, float32 unit vectors, one row per distinct normalized text
+        top_k: int, nearest neighbours considered per text
+        threshold: float, the least cosine similarity for a link
+        min_gap_days: int, the least gap in days between the two texts' dates
+
+    Returns:
+        links: pd.DataFrame, columns ``site``, ``i``, ``j`` (rows of ``Vn``, ``i < j``) and ``sim``
+            (float cosine similarity), one row per link
+    """
     import torch
     out = []
     for s in sorted(E["site"].unique()):
@@ -140,7 +219,34 @@ ISSUE_COLUMNS = ["issue", "site", "texts", "occurrence_days", "distinct_months",
 
 
 def group(E: pd.DataFrame, L: pd.DataFrame, p, max_cluster: int) -> Tuple[pd.Series, pd.DataFrame]:
-    """Issue label per entry (missing when unlinked) and one description row per issue."""
+    """
+    Issue label per entry (missing when unlinked) and one description row per issue.
+
+    Within each site, linked texts form connected components; each component is an issue labelled
+    ``<site>-<component number>``, and every entry whose normalized text is in it gets that label.
+    Each issue is then described by its entries, dates and wording (``ISSUE_COLUMNS``). Its kind is
+    "monitored condition" when at least half of its entries are monitoring entries, else "recurring
+    problem"; its score is sqrt(distinct months) x (0.25 + the larger of the event and symptom shares)
+    x (1 - 0.6 x the routine share). An issue with more than ``max_cluster`` entries is marked
+    ``probably_generic``.
+
+    Args:
+        E: pd.DataFrame, the problem units with columns ``site``, ``vi``, ``dates`` and ``text``, and
+            optionally the flags ``event``, ``symptom``, ``monitoring`` and ``routine``
+        L: pd.DataFrame, the links from ``links``
+        p: Profile, the plant profile, read for the patterns ``wo`` (work-order citations) and ``noun``
+            (equipment words), each used only when present
+        max_cluster: int, the most entries an issue can have before it is marked ``probably_generic``
+
+    Returns:
+        tuple: (issue, issues)
+
+            - issue: pd.Series, string label per row of ``E`` (same index), missing when the entry is in no
+              issue
+            - issues: pd.DataFrame, columns ``ISSUE_COLUMNS``, one row per issue, sorted with specific issues
+              first, then by kind and by score (highest first); empty with the same columns when nothing
+              recurs
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     issue = pd.Series(pd.NA, index=E.index, dtype="string")
@@ -160,6 +266,16 @@ def group(E: pd.DataFrame, L: pd.DataFrame, p, max_cluster: int) -> Tuple[pd.Ser
     mem = mem.assign(wo=mem["text"].str.upper().str.findall(wo_re).map(len) if wo_re else 0)
 
     def share(g, col):
+        """
+        Share of an issue's entries that carry a flag.
+
+        Args:
+            g: pd.DataFrame, the entries of one issue
+            col: str, the flag column
+
+        Returns:
+            share: float, the mean of the flag rounded to 2 places, or 0.0 when the column is absent
+        """
         return round(g[col].mean(), 2) if col in g else 0.0
 
     rows = []
@@ -186,7 +302,27 @@ def group(E: pd.DataFrame, L: pd.DataFrame, p, max_cluster: int) -> Tuple[pd.Ser
 
 
 def recurrence(E: pd.DataFrame, p, cache_dir: str) -> Tuple[pd.Series, pd.DataFrame, Dict[str, Any]]:
-    """Issue labels for the problem units ``E`` and the issue table, with the settings used."""
+    """
+    Issue labels for the problem units ``E`` and the issue table, with the settings used.
+
+    Normalizes each entry, embeds the distinct normalized texts, links them and groups the links into
+    issues. Settings come from the profile section ``recurrence``: ``embed_model`` (default
+    ``nomic-embed-text``), ``mask_tags`` (False), ``top_k`` (10), ``similarity`` (0.9),
+    ``min_gap_days`` (7) and ``max_cluster`` (500).
+
+    Args:
+        E: pd.DataFrame, the problem units, with at least ``site``, ``text`` and ``dates``
+        p: Profile, the plant profile
+        cache_dir: str, the run's cache folder, for the embedding vectors
+
+    Returns:
+        tuple: (issue, issues, settings)
+
+            - issue: pd.Series, string issue label per row of ``E``, missing when the entry is in no issue
+            - issues: pd.DataFrame, the issue table from ``group``
+            - settings: dict, ``threshold``, ``min_gap_days``, ``links`` (number of links) and
+              ``distinct_normalized`` (number of distinct normalized texts)
+    """
     cfg = p.get("recurrence") or {}
     model, mask_tags = cfg.get("embed_model", "nomic-embed-text"), bool(cfg.get("mask_tags", False))
     E = E.copy()

@@ -7,6 +7,20 @@ KEY = "hookA"
 
 
 def data(F, profile, sites, text):
+    """
+    A7's worked example, with its sample texts fetched and the thread counts added.
+
+    Args:
+        F: dict, the findings, keyed by method code
+        profile: Profile, the plant profile (``worked_example.title`` is the panel title)
+        sites: list, the site codes on the page (not used here)
+        text: TextSource, the sample texts by hash
+
+    Returns:
+        data: dict or None, a copy of A7's ``worked_example`` with ``samples`` fetched, ``title``,
+            ``n_threads_event``, ``n_event_first`` and ``n_precursor``; None when A7 has no
+            worked example (the panel is skipped)
+    """
     a7 = F["A7"]
     if not a7.get("worked_example"):
         return None

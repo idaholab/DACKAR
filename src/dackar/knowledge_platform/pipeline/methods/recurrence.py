@@ -1,11 +1,11 @@
 """Issue methods for operator logs: A9 recurrence, A10 issue names, A11 stated causes, A7 threads.
 
 - A9 groups problem entries that mean the same thing (``grouping.py``) and writes each issue as a
-  **derived concept** (rule §2f-2): ``persist`` with an id minted from the producer and the sorted
-  member records, plus ``member_of_issue`` edges.
-- A10 asks the local language model for a short name per top issue and writes a review file (rule
-  §2f-3); a person's edits go into the plant profile (``issue_names``, ``issue_excluded``) and win on
-  rerun. Drafts are cached by issue and sample texts, so a rerun keeps the same wording.
+  **derived concept**: ``persist`` with an id minted from the producer and the sorted member records,
+  so a rerun with the same members gives the same id, plus ``member_of_issue`` edges.
+- A10 asks the local language model for a short name per top issue and writes a review file for a
+  person to check; a person's edits go into the plant profile (``issue_names``, ``issue_excluded``)
+  and win on rerun. Drafts are cached by issue and sample texts, so a rerun keeps the same wording.
 - A11 reads the cause-stating entries inside issues with the local model (``nlp/causal.py``; only the
   entries not yet cached) and attaches the stated causes to issues.
 - A7 follows the entries that cite each work order (``logs.py``) and writes threads of two or more
@@ -27,7 +27,17 @@ from .core import LOG
 
 
 def _records_by_unit(ctx: Context) -> Dict[tuple, List[str]]:
-    """(site, text) -> every canonical record id with that text, for writing membership edges."""
+    """
+    Every canonical record id behind each (site, text), for writing membership edges.
+
+    Built once per run from the operator log and kept in ``ctx.data["records_by_unit"]``.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        by_unit: dict, ``{(site, text): [canonical record id, ...]}``
+    """
     if "records_by_unit" not in ctx.data:
         df = ctx.frame(LOG)
         ctx.data["records_by_unit"] = df.groupby(["site", "text"])["canonical_id"].agg(list).to_dict()
@@ -36,6 +46,32 @@ def _records_by_unit(ctx: Context) -> Dict[tuple, List[str]]:
 
 # ================================================================================= A9 recurrence
 def _a9(ctx: Context) -> Dict[str, Any]:
+    """
+    A9 recurrence: group the problem entries (from A3) that mean the same thing into issues.
+
+    Runs ``grouping.recurrence`` on ``ctx.data["problem_units"]``, which reads the profile section
+    ``recurrence`` (``embed_model``, ``mask_tags``, ``top_k``, ``similarity``, ``min_gap_days``,
+    ``max_cluster``); the pattern ``wo`` (when present) counts work-order citations per issue, and
+    ``plant`` prefixes the issue ids. Each issue gets an id minted from the producer and its sorted
+    member records, in every run, because reviewed names and cached drafts (A10) are keyed by it.
+
+    Sets in ``ctx.data``: ``problem_units`` (gains an ``issue`` label column), ``issues`` (the issue
+    table), ``issue_ids`` (``{issue label: issue id}``), ``issue_nodes`` (``{issue id: node
+    properties}``) and ``records_by_unit``. With stores, writes one ``issue_cluster`` node per issue and
+    ``member_of_issue`` edges from each member ``log_entry``, each edge also recorded on the entry's
+    content (by text hash).
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        findings: dict, ``issue_list`` (per issue: ``issue``, ``id``, ``site``, ``kind``, ``texts``,
+            ``months``, ``score``, ``generic``, ``first``, ``last``, ``quarters`` (entries per quarter),
+            ``wo``, ``samples`` (up to three ``{"date", "text_hash"}``)), ``issues`` (count), ``members``
+            (entries in an issue), ``by_kind``, ``generic`` (issues marked probably generic),
+            ``threshold``, ``min_gap_days``, ``links``, and with stores ``graph`` (``issue_nodes``,
+            ``edges``, ``replaced``)
+    """
     from ...protocol import Envelope
     from ...protocol.intents import derived_id
     from .grouping import recurrence
@@ -113,6 +149,20 @@ _NAME_OK = re.compile(r"^[A-Za-z0-9 .,/&()'#+\-]+$")
 
 
 def _llm_name(llm, samples: List[str]) -> str:
+    """
+    A short name for one issue drafted by the local language model from sample entries.
+
+    The answer is rejected (left blank for review) when it is not plain English text; a failed call
+    also gives a blank, so an issue is never given a guessed name.
+
+    Args:
+        llm: ChatOllama, the local language model in JSON mode
+        samples: list, the issue's sample entry texts (already masked)
+
+    Returns:
+        name: str, the drafted name (white space collapsed, at most 90 characters), or "" when rejected
+            or failed
+    """
     try:
         resp = llm.invoke([("system", NAME_PROMPT), ("human", "\n".join(f"- {s}" for s in samples))])
         name = re.sub(r"\s+", " ", str(json.loads(resp.content).get("name", "")).strip())[:90]
@@ -122,18 +172,62 @@ def _llm_name(llm, samples: List[str]) -> str:
 
 
 def _start_llm(model: str = ""):
-    """The local language model used for causal extraction, or None when it is not reachable."""
+    """
+    The local language model used for causal extraction, or None when it is not reachable.
+
+    Args:
+        model: str, optional, the model name; empty means ``causal.MODEL``
+
+    Returns:
+        llm: ChatOllama or None, the model, or None when the server or model is unavailable
+    """
     from ...nlp import causal
     return causal.build_llm(model or causal.MODEL)
 
 
 def _draft_key(cid: str, samples: List[str]) -> str:
-    """Cache key for a draft name: stable across runs (Python's hash() of str is randomized)."""
+    """
+    Cache key for a draft name: stable across runs (Python's hash() of str is randomized).
+
+    Args:
+        cid: str, the issue id
+        samples: list, the sample texts the draft was made from
+
+    Returns:
+        key: str, ``<issue id>|<first 12 hex digits of the sha1 of the samples>``
+    """
     import hashlib
     return cid + "|" + hashlib.sha1("\x1f".join(samples).encode("utf-8")).hexdigest()[:12]
 
 
 def _a10(ctx: Context) -> Dict[str, Any]:
+    """
+    A10 issue names: a short name per top issue, drafted by the local model or given by a person.
+
+    Chooses, among issues not marked probably generic and not excluded, the ``top_n`` highest-scoring
+    per (site, kind), plus every issue a person has named. Each gets up to eight masked sample texts
+    spread over its entries. A person's name (profile ``issue_names``) wins; else a cached draft is
+    used; else the model drafts one (the model is started only when some draft is missing). Drafts are
+    cached in ``<run>/cache/issue_name_drafts.json`` by issue id and samples, so a rerun keeps the same
+    wording and the reviewer is not shown a new draft for an issue that did not change.
+
+    Reads the profile keys ``issue_names`` (``{issue id: name}``), ``issue_excluded`` (``{issue id:
+    reason}``) and ``issue_naming.top_per_site_and_kind`` (default 15), and ``ctx.data``
+    ``problem_units``, ``issues``, ``issue_ids`` and ``issue_nodes`` (from A9). Sets
+    ``ctx.data["issue_names"]`` (``{issue id: name}``). With stores, saves the review file
+    ``review/A10_issue_names.json`` (it holds sample text and says how to edit names), writes excluded
+    issues to their ``issue_cluster`` node with the reason and a cleared name (an upsert only adds
+    properties, so a stale name would otherwise stay), and writes each name to its ``issue_cluster``
+    node with a model or human envelope.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        findings: dict, ``named``, ``chosen``, ``human_confirmed``, ``from_cache`` (counts),
+            ``llm_used`` (bool), ``review_file`` (path, or None without stores) and ``names`` (per
+            chosen issue: ``issue``, ``site``, ``kind``, ``name``, ``basis``)
+    """
     from ...protocol import Envelope
     from ..present import mask
     P, R = ctx.data["problem_units"], ctx.data["issues"]
@@ -182,7 +276,7 @@ def _a10(ctx: Context) -> Dict[str, Any]:
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     with open(cache_path, "w") as fh:
         json.dump(cache, fh, indent=1)
-    # review file (rule §2f-3): local, holds sample text; edits go into the profile's issue_names
+    # review file: local, holds sample text; edits go into the profile's issue_names
     review = {"how_to_review": "Edit names in the plant profile under issue_names: {<issue id>: <name>}; "
                                "they are kept on rerun as human_confirmed.", "issues": rows}
     path = None
@@ -216,8 +310,25 @@ A10_issue_names = Method("A10", "issue names", "names-qwen25-v1", ["method:A9"],
 
 # ============================================================================== A11 stated causes
 def _a11(ctx: Context) -> Dict[str, Any]:
-    """Stated causes: read the cause-stating entries inside recurring issues with the local model
-    (only those not yet cached), then group them by outcome and attach them to issues."""
+    """
+    A11 stated causes: read the cause-stating entries inside issues with the local model.
+
+    The scope is the problem entries flagged ``cause`` (A6) that are in an issue (A9). They are read
+    strongest issue first, so a stopped run has covered what matters most, and only those not yet
+    cached (``nlp/causal.py``). With ``causes.extract`` false, only the cache is read. The stated causes
+    are then grouped by outcome per site and per issue. Reads the profile section ``causes``:
+    ``model`` (default ``causal.MODEL``), ``extract`` (default True) and ``outcome_rules``. Sets
+    ``ctx.data["causes_by_issue"]``. Writes nothing to the graph.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        findings: dict, ``read``, ``with_relation`` and ``hedged`` (totals over sites), ``by_site``
+            (per site, from ``causal.summarize`` without its ``by_issue``), ``scope`` (entries in
+            scope), ``by_issue`` (``{issue label: [{"component", "cause", "outcome", "n", "n_conj"}]}``)
+            and ``issues_with_causes``
+    """
     from ...nlp import causal
     P = ctx.data["problem_units"]
     cfg = ctx.profile.get("causes") or {}
@@ -243,6 +354,23 @@ A11_stated_causes = Method("A11", "stated causes", "causal-qwen25-v1", ["method:
 
 # ========================================================================== A7 work-order threads
 def _a7(ctx: Context) -> Dict[str, Any]:
+    """
+    A7 work-order threads: follow the entries that cite each work order (``logs.threads``).
+
+    Reads the profile section ``threads`` (its ``patterns``), ``worked_example`` (when set, one thread
+    is described by quarter for the dashboard) and ``plant`` (prefix of the thread ids). Sets nothing
+    in ``ctx.data`` except ``records_by_unit`` when stores are present. With stores, writes threads of
+    two or more distinct entries (and two or more records) as ``work_order_thread`` nodes, with
+    ``member_of_thread`` edges from each member ``log_entry``; single-entry threads are not concepts.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        findings: dict, ``threads``, ``with_event``, ``event_first``, ``precursor_candidates`` (counts),
+            ``by_kind``, ``wo_texts`` (distinct texts citing a work order), ``worked_example`` when the
+            profile names one, and with stores ``graph`` (``thread_nodes``, ``edges``, ``replaced``)
+    """
     from ...protocol import Envelope
     from ...protocol.intents import derived_id
     from .logs import threads, worked_example

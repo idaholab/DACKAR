@@ -1,4 +1,8 @@
-"""Analysis methods A1 to A15 (plan section 8), in run order."""
+"""Analysis methods A1 to A14 (with A1b), in run order.
+
+``ALL`` lists every method in the order the runner runs them; ``PHASE_4A`` lists the first text
+methods, those in ``core`` (A1, A3 to A6 and A12).
+"""
 from .core import A1_profile, A3_problem_filter, A4_entities, A5_equipment_ids, A6_hedging_causes, A12_cooccurrence
 from .embed import A8_embeddings
 from .structure import A13_corroboration, A14_network

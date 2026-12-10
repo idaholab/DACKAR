@@ -21,11 +21,31 @@ from ..runner import Context, Method
 
 
 def _tag_of(element_ids: pd.Series) -> pd.Series:
+    """
+    Tag part of element ids: the text after the last colon.
+
+    Args:
+        element_ids: pd.Series, element ids such as ``<source_type>:element:<tag>``
+
+    Returns:
+        tags: pd.Series, the tags, as strings
+    """
     return element_ids.astype(str).str.split(":").str[-1]
 
 
 def _topology(ctx: Context) -> Dict[str, set]:
-    """Undirected neighbours per tag, from every topology_edge record."""
+    """
+    Undirected neighbours per tag, from every topology_edge record.
+
+    Self-loops (an edge from a tag to itself) are left out.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        neighbours: dict, tag to the set of tags it shares an edge with; empty when there are no
+            topology_edge records
+    """
     nb: Dict[str, set] = collections.defaultdict(set)
     if "topology_edge" in ctx.records:
         for a, b in zip(ctx.records["topology_edge"]["from_id"].astype(str), ctx.records["topology_edge"]["to_id"].astype(str)):
@@ -36,7 +56,16 @@ def _topology(ctx: Context) -> Dict[str, set]:
 
 
 def _record_dates(ctx: Context) -> Dict[str, pd.Series]:
-    """record id -> date, per text type."""
+    """
+    Record dates by record id, for each text record type that was ingested.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        dates: dict, record type (``operator_log``, ``work_order``, ``condition_report``) to a
+            pd.Series of datetimes indexed by canonical record id
+    """
     out = {}
     for t in ("operator_log", "work_order", "condition_report"):
         if t in ctx.records:
@@ -46,7 +75,18 @@ def _record_dates(ctx: Context) -> Dict[str, pd.Series]:
 
 
 def _links_by_tag(ctx: Context) -> Dict[str, Dict[str, set]]:
-    """tag -> {type: record ids}, from A5's links (log entries, work orders, condition reports)."""
+    """
+    Records that name each equipment tag, from the links A5 found.
+
+    Reads ``ctx.data["equipment_links"]`` (log entries) and ``ctx.data["document_equipment_links"]``
+    (work orders and condition reports); either may be missing.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        by_tag: dict, tag to a dict of record type to the set of record ids that name the tag
+    """
     by: Dict[str, Dict[str, set]] = collections.defaultdict(lambda: collections.defaultdict(set))
     L = ctx.data.get("equipment_links")
     if L is not None:
@@ -60,6 +100,37 @@ def _links_by_tag(ctx: Context) -> Dict[str, Dict[str, set]]:
 
 # ======================================================================== A13 corroboration
 def _a13(ctx: Context) -> Dict[str, Any]:
+    """
+    A13: for each sensor anomaly, count the records about its equipment dated near it.
+
+    Follows each anomaly to its monitored variable, then to the equipment that variable monitors
+    (``equipment_ref`` of the monitored_variable records), then to that equipment's direct topology
+    neighbours. In a window from ``days_before`` before the anomaly start to ``days_after`` after its
+    end, it collects the log entries, work orders and condition reports that A5 linked to the
+    equipment itself and, separately, those linked only to its neighbours. When
+    ``corroboration.outage_system_code`` is set and outage reports were ingested, outages of that
+    system overlapping the window are counted too. An anomaly is corroborated when records about the
+    equipment itself fall in the window; it is neighbour-only when only the neighbours have such
+    records. Writes nothing to the graph.
+
+    Profile keys read: ``corroboration.days_before`` and ``corroboration.days_after`` (default 7
+    each) and ``corroboration.outage_system_code`` (optional).
+
+    Puts in ``ctx.data["corroboration"]`` a list with one dict per anomaly: ``anomaly``,
+    ``variable``, ``start``, ``equipment``, ``neighbours``, ``records``, ``record_ids``,
+    ``neighbour_records``, ``outages``, ``corroborated`` and ``neighbour_only``.
+
+    Args:
+        ctx: Context, the run context; needs sensor_anomaly, monitored_variable and topology_edge
+            records and A5's links
+
+    Returns:
+        findings: dict, ``anomalies``, ``with_equipment``, ``corroborated``, ``neighbour_only`` and
+            ``with_outage`` (counts), ``window_days`` ([days before, days after]), ``by_variable``
+            (per variable: anomalies, corroborated, neighbour-only and its equipment, most anomalies
+            first) and ``chains`` (up to 40 corroborated anomalies with their record counts and up to
+            two sample record ids per type)
+    """
     cfg = ctx.profile.get("corroboration") or {}
     before, after = pd.Timedelta(days=int(cfg.get("days_before", 7))), pd.Timedelta(days=int(cfg.get("days_after", 7)))
     an = ctx.records["sensor_anomaly"].copy()
@@ -82,6 +153,16 @@ def _a13(ctx: Context) -> Dict[str, Any]:
         lo, hi = a.start - before, a.stop + after
 
         def in_window(tags):
+            """
+            Records about the given tags dated inside this anomaly's window.
+
+            Args:
+                tags: set, equipment tags
+
+            Returns:
+                found: dict, record type to the sorted record ids in the window; types with no
+                    such record are left out
+            """
             out = {}
             for t, ser in dates.items():
                 ids = {r for e in tags for r in by_tag.get(e, {}).get(t, ())}
@@ -124,6 +205,26 @@ A13_corroboration = Method("A13", "corroboration", "corroborate-v1",
 
 # =============================================================================== A14 network
 def _a14(ctx: Context) -> Dict[str, Any]:
+    """
+    A14: the topology as a graph, with its hubs and the records that name them.
+
+    Degrees count undirected topology neighbours; systems (records of type ``system``) are left out
+    of the hubs because they are containers. Up to 20 hubs are ranked by the number of records about
+    the equipment itself, then by degree, so equipment that appears only in the model ranks low. For
+    each hub it counts the records (log entries, work orders, condition reports) that A5 linked to
+    the hub alone and to the hub or any of its neighbours. Names come from the equipment_master
+    records when present. Reads no profile keys, puts nothing in ``ctx.data`` and writes nothing to
+    the graph.
+
+    Args:
+        ctx: Context, the run context; needs topology_edge records and A5's links
+
+    Returns:
+        findings: dict, ``nodes`` (tags with at least one neighbour), ``edges`` (undirected edges),
+            ``equipment_with_records`` (tags linked to at least one record) and ``hubs`` (list of
+            dicts: ``tag``, ``name``, ``degree``, ``records_own`` and ``records_with_neighbours``,
+            each a count per record type)
+    """
     nb = _topology(ctx)
     by_tag = _links_by_tag(ctx)
     names = {}

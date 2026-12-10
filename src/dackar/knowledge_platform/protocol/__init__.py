@@ -1,6 +1,8 @@
-"""The knowledge platform's access protocol (cross_project_analysis.md §5), minimal form.
+"""The knowledge platform's access protocol, minimal form.
 
-Plan: ``knowledge_platform/dec_04/plant_dashboard_pipeline_plan.md``, section 3b.
+Every write goes through one gate and a journal to both stores (a graph store and a content
+store); see ``intents.py`` for the write intents and reads, ``envelope.py`` for the provenance each
+derived write carries, and ``stores.py`` for the store adapters.
 """
 from .envelope import Envelope, ingest_envelope
 from .intents import GateError, Platform, load_schema

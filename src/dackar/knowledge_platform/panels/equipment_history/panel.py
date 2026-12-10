@@ -7,6 +7,21 @@ KEY = "equipment_history"
 
 
 def data(F, profile, sites, text):
+    """
+    The listed components the records name, with their history per site.
+
+    Args:
+        F: dict, the findings, keyed by method code (A5; A14 used for the documents per tag when
+            A5 has none)
+        profile: Profile, the plant profile (``dashboard.notes.equipment_history`` is the panel note)
+        sites: list, the site codes on the page
+        text: TextSource, the sample texts by hash
+
+    Returns:
+        data: dict, ``records_linked``, ``tags_linked``, ``documents_linked``, ``scope``,
+            ``recurring`` (recurring components per site), ``top`` (per site, A5's top components
+            with their sample texts fetched), ``documents_by_tag`` and ``note``
+    """
     a5 = F["A5"]
     return {
         "records_linked": a5["records_linked"], "tags_linked": a5["tags_linked"],
@@ -18,7 +33,16 @@ def data(F, profile, sites, text):
 
 
 def _documents_by_tag(F):
-    """Work orders and condition reports per listed tag, from A14's per-equipment counts."""
+    """
+    Work orders and condition reports per listed tag, from A14's per-equipment counts.
+
+    Args:
+        F: dict, the findings, keyed by method code
+
+    Returns:
+        documents: dict, tag to ``work_order`` and ``condition_report`` counts; empty when A14
+            did not run
+    """
     out = {}
     for h in (F.get("A14") or {}).get("hubs", []):
         out[h["tag"]] = {"work_order": h["records_own"]["work_order"], "condition_report": h["records_own"]["condition_report"]}

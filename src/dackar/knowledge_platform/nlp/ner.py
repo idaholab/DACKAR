@@ -27,7 +27,15 @@ LEMMATIZE_LABELS = {"fail_type_v", "fail_type_n", "deg_mech"}
 
 
 def library_tag_keywords(xlsx: str = LIBRARY_XLSX) -> dict:
-    """{OPM tag: [keyword, ...]} from DACKAR's entity keyword library."""
+    """
+    The keywords of each OPM tag in DACKAR's entity keyword library.
+
+    Args:
+        xlsx: str, optional, path of the keyword library workbook
+
+    Returns:
+        tag_keywords: dict, ``{OPM tag: [keyword, ...]}``
+    """
     from dackar.utils.tagKeywordListReader import entityLibrary
     tagkw: dict = {}
     for p in entityLibrary(xlsx).patternCreator():
@@ -36,7 +44,21 @@ def library_tag_keywords(xlsx: str = LIBRARY_XLSX) -> dict:
 
 
 def build_nlp(xlsx: str = LIBRARY_XLSX, model: str = MODEL, conjecture: bool = True):
-    """The OPM ruler pipeline, plus DACKAR's hedging pipe when ``conjecture``."""
+    """
+    The OPM ruler pipeline, plus DACKAR's hedging pipe when ``conjecture``.
+
+    Loads the spaCy model, removes its statistical ``ner``, adds an ``entity_ruler`` with lemma
+    patterns for every tag in the keyword library (after the lemmatizer, so the patterns work), then
+    ``normEntities`` and ``aliasResolver``, and last ``conjecture_entity`` when asked.
+
+    Args:
+        xlsx: str, optional, path of the keyword library workbook
+        model: str, optional, the spaCy model to load
+        conjecture: bool, optional, whether to add the hedging pipe
+
+    Returns:
+        nlp: spacy.language.Language, the pipeline
+    """
     import spacy
     from dackar.utils.nlp.nlp_utils import generatePatternList
     import dackar.pipelines.CustomPipelineComponents  # noqa: F401  registers normEntities, aliasResolver
@@ -57,7 +79,16 @@ def build_nlp(xlsx: str = LIBRARY_XLSX, model: str = MODEL, conjecture: bool = T
 
 
 def surface(span, label: str) -> str:
-    """The emitted text of an entity: token lemmas for failure-mode labels, else the span text."""
+    """
+    The emitted text of an entity: token lemmas for failure-mode labels, else the span text.
+
+    Args:
+        span: spacy.tokens.Span, the entity span
+        label: str, the entity label; labels in ``LEMMATIZE_LABELS`` emit their lemmas
+
+    Returns:
+        text: str, the space-joined lemmas (when not empty), else the span text
+    """
     if label in LEMMATIZE_LABELS:
         lemma = " ".join(t.lemma_ for t in span).strip()
         if lemma:
@@ -66,11 +97,35 @@ def surface(span, label: str) -> str:
 
 
 def cache_key(texts: List[str]) -> str:
+    """
+    Cache key for a list of texts: the same texts in the same order give the same key.
+
+    Args:
+        texts: list, the texts
+
+    Returns:
+        key: str, the first 8 hex digits of the md5 of the newline-joined texts
+    """
     return hashlib.md5("\n".join(texts).encode()).hexdigest()[:8]
 
 
 def run_ner(texts: List[str], cache_dir: Optional[str] = None, batch_size: int = 256, nlp=None) -> pd.DataFrame:
-    """Long frame [doc, entity, label] for a list of texts (``doc`` = position in the list)."""
+    """
+    Entities found in a list of texts, one row per entity.
+
+    Texts are lowercased before matching. When ``cache_dir`` is given, the result is read from
+    ``ner_<key>.parquet`` there if it exists, else computed and saved there.
+
+    Args:
+        texts: list, the texts
+        cache_dir: str, optional, the run's cache folder; None means no cache
+        batch_size: int, optional, texts per spaCy batch
+        nlp: spacy.language.Language, optional, a pipeline to use; None builds one with ``build_nlp``
+
+    Returns:
+        entities: pd.DataFrame, columns ``doc`` (int, position of the text in ``texts``), ``entity``
+            (str, lowercase, lemmas for failure-mode labels) and ``label`` (str, the OPM tag)
+    """
     path = os.path.join(cache_dir, f"ner_{cache_key(texts)}.parquet") if cache_dir else None
     if path and os.path.exists(path):
         return pd.read_parquet(path)

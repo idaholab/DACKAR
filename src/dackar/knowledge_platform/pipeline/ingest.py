@@ -6,6 +6,7 @@ Reads a plant's files through its manifest (``contract.py`` checks the manifest 
 **ingest report** (counts only, no text), the workflow's first review point.
 
 What the gate does, per ``contract.yaml``:
+
 - maps columns to contract fields (or takes a constant / per-file value);
 - normalizes known quirks (padded codes, "1."/"0." flags, coded values) and counts each fix;
 - parses dates and reports the share that fail;
@@ -18,7 +19,7 @@ Output in the run folder (git-ignored, holds plant text):
     <run>/ingest/<source_type>__<type>.parquet   canonical records
     <run>/ingest/ingest_report.json              counts only
 
-The records feed phase 3 (``persist`` into Neo4j and Chroma).
+The records feed the load step (``load.py``), which persists them into Neo4j and Chroma.
 
 Run:  python -m dackar.knowledge_platform.pipeline.ingest <manifest.yaml> <run_dir>
 """
@@ -43,8 +44,24 @@ ID_HASH_LEN = 16
 
 # --------------------------------------------------------------------------------------- reading
 def read_table(path: str, columns: Optional[List[str]] = None, sheets: Optional[str] = None) -> pd.DataFrame:
-    """One table from a file. ``sheets='all'`` reads every sheet of a workbook into one table, with
-    the sheet name in a ``sheet`` column (a workbook can hold one sheet per year)."""
+    """
+    Read one table from a CSV, Excel or Parquet file.
+
+    CSV and Excel cells are read as strings. With ``sheets='all'`` every sheet of a workbook goes into
+    one table, with the sheet name in a ``sheet`` column (a workbook can hold one sheet per year).
+
+    Args:
+        path: str, the file; its extension (``.csv``, ``.xlsx``, ``.xls`` or ``.parquet``) picks the reader
+        columns: list of str, optional, the columns to read; every column when not given (ignored
+            with ``sheets='all'``)
+        sheets: str, optional, ``all`` to read every sheet of a workbook; the first sheet otherwise
+
+    Returns:
+        table: pandas.DataFrame, the rows of the file (empty when a workbook has no sheets)
+
+    Raises:
+        ValueError: if the file extension is not one of the supported formats
+    """
     p = path.lower()
     if sheets == "all" and p.endswith((".xlsx", ".xls")):
         book = pd.read_excel(path, sheet_name=None, dtype=str)
@@ -60,14 +77,41 @@ def read_table(path: str, columns: Optional[List[str]] = None, sheets: Optional[
 
 
 def _hash(values: pd.DataFrame, n: int) -> pd.Series:
-    """Stable per-row hash over the given columns (values joined with a unit separator)."""
+    """
+    A stable per-row hash over the given columns.
+
+    Each row's values are joined with a unit separator (a missing value is written as a placeholder
+    symbol), then hashed with SHA-1.
+
+    Args:
+        values: pandas.DataFrame, the columns to hash
+        n: int, the number of hex characters to keep
+
+    Returns:
+        hashes: pandas.Series, one hex string of length ``n`` per row, on the same index
+    """
     joined = values.astype("string").fillna("␀").agg("␟".join, axis=1)
     return joined.map(lambda s: hashlib.sha1(s.encode("utf-8")).hexdigest()[:n])
 
 
 # --------------------------------------------------------------------------------- normalization
 def normalize(df: pd.DataFrame, rules: Dict[str, Any], stats: Dict[str, int]) -> pd.DataFrame:
-    """Apply the manifest's normalize rules in place of copies; count each fix (never values)."""
+    """
+    Apply a source's normalize rules to a copy of its table and count each fix.
+
+    The rules run in this order: ``strip`` trims padded codes; ``flags`` maps flag columns to
+    booleans through the given value table (unknown values become missing); ``member_flags`` adds a
+    boolean column that is True when another column's value is in a list; ``values`` recodes
+    values through a table and leaves other values unchanged. Only counts are recorded, never values.
+
+    Args:
+        df: pandas.DataFrame, the raw rows of one file
+        rules: dict, the source's ``normalize`` block from the manifest
+        stats: dict, counts by fix name; updated in place
+
+    Returns:
+        table: pandas.DataFrame, the normalized copy
+    """
     df = df.copy()
     for c in _as_list(rules.get("strip")):
         s = df[c].astype("string")
@@ -96,12 +140,32 @@ def normalize(df: pd.DataFrame, rules: Dict[str, Any], stats: Dict[str, int]) ->
 
 
 def _parse_dates(s: pd.Series) -> pd.Series:
+    """
+    Parse a column as dates.
+
+    Args:
+        s: pandas.Series, the raw values
+
+    Returns:
+        dates: pandas.Series, the values as datetimes, unchanged when already datetimes; a value
+            that does not parse becomes NaT
+    """
     if pd.api.types.is_datetime64_any_dtype(s):
         return s
     return pd.to_datetime(s, errors="coerce")
 
 
 def _first_nonempty(df: pd.DataFrame, cols: List[str]) -> pd.Series:
+    """
+    Per row, the first value that is not missing or blank among several columns.
+
+    Args:
+        df: pandas.DataFrame, the rows
+        cols: list of str, the columns to look at, in priority order
+
+    Returns:
+        values: pandas.Series, the chosen value per row, missing when every column is empty
+    """
     out = pd.Series(pd.NA, index=df.index, dtype="object")
     for c in cols:
         out = out.where(out.notna(), df[c].where(df[c].astype("string").str.strip() != ""))
@@ -109,7 +173,19 @@ def _first_nonempty(df: pd.DataFrame, cols: List[str]) -> pd.Series:
 
 
 def _join_text(df: pd.DataFrame, cols: List[str]) -> pd.Series:
-    """Several narrative columns joined in order, each labelled with its column name."""
+    """
+    Join several narrative columns into one text per row.
+
+    With one column the text is that column as is. With several, each non-empty value is trimmed,
+    prefixed with ``[<column name>]`` and the values are joined with newlines, in column order.
+
+    Args:
+        df: pandas.DataFrame, the rows
+        cols: list of str, the narrative columns, in order
+
+    Returns:
+        text: pandas.Series, one string per row; empty or missing when the row has no text
+    """
     if len(cols) == 1:
         return df[cols[0]].astype("string")
     parts = []
@@ -122,7 +198,34 @@ def _join_text(df: pd.DataFrame, cols: List[str]) -> pd.Series:
 # ------------------------------------------------------------------------------------- one source
 def ingest_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[str, Any],
                   env: Optional[Dict[str, str]] = None) -> tuple[pd.DataFrame, Dict[str, Any]]:
-    """Canonical records and a counts-only report for one manifest source."""
+    """
+    Ingest one manifest source into canonical records and a counts-only report.
+
+    Each file is read, rows empty in every column are dropped, and the normalize rules are applied.
+    Contract fields are filled from columns (several text columns are joined, several other columns
+    give the first non-empty value), constants or per-file values; attributes become ``attr.<name>``
+    columns. Date fields are parsed, text is trimmed and hashed, and a unique ``canonical_id`` of the
+    form ``{source_type}:{type}:{key}`` is minted. The key is the ``source_id`` when it is present and
+    unique; a duplicated or missing ``source_id`` gets a row-hash suffix (and a row-order number for
+    identical rows). A type with no ``source_id`` uses a hash of the row, or of the identity rule's
+    fields, with row order as the tiebreak.
+
+    Args:
+        src: dict, one source of the manifest
+        manifest: dict, the whole manifest, for its root paths
+        contract: dict, the data contract
+        env: dict, optional, the environment variables for the root paths; ``os.environ`` by default
+
+    Returns:
+        tuple: (records, report)
+
+            - records: pandas.DataFrame, one row per kept source row: ``canonical_id`` (and ``source_id``)
+              first, then the contract fields, the ``attr.*`` columns, ``source_file`` and
+              ``source_row``, plus ``has_text`` and ``text_hash`` for text types
+            - report: dict, counts only: ``type``, ``source_type``, per-file rows and dropped empty rows,
+              ``fixes``, ``rows``, ``dates`` (missing, unparsed, min, max), ``text`` (empty, distinct,
+              distinct by site), ``identity``, ``canonical_ids`` and ``rows_by_site``
+    """
     env = dict(os.environ) if env is None else env
     t = src["type"]
     spec = contract["types"][t]
@@ -236,7 +339,19 @@ def ingest_source(src: Dict[str, Any], manifest: Dict[str, Any], contract: Dict[
 
 
 def check_expected(rep: Dict[str, Any], expected: Dict[str, Any]) -> List[str]:
-    """Compare a source report against the manifest's ``expected`` block; return mismatches."""
+    """
+    Compare a source report against the manifest's ``expected`` block.
+
+    The checks cover the keys that are present: ``rows``, ``distinct_text``,
+    ``distinct_text_by_site_total`` and ``date_range`` (the min and max of the ``date`` field).
+
+    Args:
+        rep: dict, the source report from ``ingest_source``
+        expected: dict, the source's ``expected`` block from the manifest
+
+    Returns:
+        mismatches: list of str, one message per value that differs; empty when all match
+    """
     bad = []
     if "rows" in expected and rep["rows"] != expected["rows"]:
         bad.append(f"rows {rep['rows']} != expected {expected['rows']}")
@@ -255,6 +370,27 @@ def check_expected(rep: Dict[str, Any], expected: Dict[str, Any]) -> List[str]:
 
 # ------------------------------------------------------------------------------------ whole manifest
 def ingest(manifest_path: str, run_dir: str, env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """
+    Ingest every source of a manifest into the run folder.
+
+    The manifest is checked first. Each source is ingested and written to
+    ``<run>/ingest/<source_type>__<type>.parquet`` (with a numeric suffix when two sources share a
+    name); a source whose files are not available here is skipped and noted. The full report is
+    written to ``<run>/ingest/ingest_report.json``, and a ``.gitignore`` in the run folder keeps its
+    contents out of git.
+
+    Args:
+        manifest_path: str, the plant's manifest file
+        run_dir: str, the run folder
+        env: dict, optional, the environment variables for the root paths; ``os.environ`` by default
+
+    Returns:
+        report: dict, ``plant``, ``contract_version``, ``generated`` (a timestamp) and ``sources``, one
+            report per source with its ``expected_mismatches``, ``output`` file and ``seconds``
+
+    Raises:
+        ValueError: if the manifest check fails
+    """
     env = dict(os.environ) if env is None else env
     contract = load_contract()
     manifest = load_manifest(manifest_path)
@@ -276,7 +412,7 @@ def ingest(manifest_path: str, run_dir: str, env: Optional[Dict[str, str]] = Non
         df, rep = ingest_source(src, manifest, contract, env)
         rep["expected_mismatches"] = check_expected(rep, src.get("expected") or {})
         name = f"{src['source_type']}__{src['type']}"
-        if name in used:                                  # two sources of one type (CWS equipment)
+        if name in used:                                  # two sources of one type (an equipment list split over two files)
             name += f"_{len(full['sources'])}"
         used.add(name)
         df.to_parquet(os.path.join(out_dir, name + ".parquet"), index=False)
@@ -289,6 +425,16 @@ def ingest(manifest_path: str, run_dir: str, env: Optional[Dict[str, str]] = Non
 
 
 def summary(full: Dict[str, Any]) -> str:
+    """
+    A plain-text summary of an ingest report.
+
+    Args:
+        full: dict, the report returned by ``ingest``
+
+    Returns:
+        text: str, per source a status line (OK, DIFF when an expectation differs, or SKIPPED), then
+            its text, date, identity, fix and mismatch lines
+    """
     lines = [f"ingest: {full['plant']} (contract {full['contract_version']})"]
     for r in full["sources"]:
         if "skipped" in r:
@@ -312,6 +458,16 @@ def summary(full: Dict[str, Any]) -> str:
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command-line entry point: ingest a manifest into a run folder and print the summary.
+
+    Args:
+        argv: list of str, the arguments: the manifest path and the run folder
+
+    Returns:
+        code: int, 0 when every source matches its expectations, 1 when any differs, 2 (after printing
+            the usage) when the arguments are wrong
+    """
     if len(argv) != 2:
         print(__doc__)
         return 2

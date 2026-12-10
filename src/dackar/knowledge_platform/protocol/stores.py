@@ -3,6 +3,7 @@ in-memory implementation.
 
 The protocol (``intents.py``) is the only caller. It hands each adapter batches that are already
 gated and enveloped; adapters only apply them, idempotently:
+
 - graph: ``upsert_nodes(label, rows)``, ``upsert_edges(rel, from_label, to_label, rows)``,
   ``delete_edges_by_producer(rel, producer, keep)``, ``exists(label, ids)``, ``query(cypher, params)``;
 - content: ``upsert(ids, texts, metadatas, embeddings)``, ``add_refs(ids, key, values)``,
@@ -20,8 +21,19 @@ import numpy as np
 
 
 def _group_refs(ids: Sequence[str], values: Sequence[str]) -> Dict[str, List[str]]:
-    """Each id once, with its values in first-seen order: many records share one text, and one text
-    can name several targets, so one call may carry the same id many times."""
+    """
+    Group reference values by id: each id once, with its distinct values in first-seen order.
+
+    Many records share one text, and one text can name several targets, so one call may carry the
+    same id many times.
+
+    Args:
+        ids: Sequence[str], the content entry ids, one per value
+        values: Sequence[str], the reference values, paired with ``ids`` by position
+
+    Returns:
+        grouped: dict, id to the list of its distinct values
+    """
     out: Dict[str, List[str]] = {}
     for i, v in zip(ids, values):
         vs = out.setdefault(i, [])
@@ -32,7 +44,17 @@ def _group_refs(ids: Sequence[str], values: Sequence[str]) -> Dict[str, List[str
 
 # ======================================================================================== graph
 class InMemoryGraph:
-    """Test stand-in for Neo4j with the same merge semantics as ``Py2Neo``'s batch upserts."""
+    """
+    Test stand-in for Neo4j with the same merge semantics as ``Py2Neo``'s batch upserts.
+
+    Nodes are kept as ``{label: {primary_key_value: properties}}`` and edges as
+    ``{(relation, from_id, to_id): properties}``. Set ``fail_next`` to N to make the next N writes
+    raise.
+
+    Args:
+        primary_keys: Dict[str, str], optional, node type to its primary key property (default
+            ``id`` for every type)
+    """
 
     name = "graph"
 
@@ -43,11 +65,27 @@ class InMemoryGraph:
         self.fail_next = 0                      # test hook: raise on the next N writes
 
     def _maybe_fail(self):
+        """
+        Simulate a store failure while ``fail_next`` is above zero, counting it down.
+
+        Raises:
+            ConnectionError: if ``fail_next`` is above zero
+        """
         if self.fail_next:
             self.fail_next -= 1
             raise ConnectionError("simulated graph failure")
 
     def upsert_nodes(self, label: str, rows: List[Dict[str, Any]]) -> int:
+        """
+        Merge nodes by primary key: new properties overwrite, others are kept.
+
+        Args:
+            label: str, the node type
+            rows: list, the nodes, one property dict each
+
+        Returns:
+            n: int, how many rows were given
+        """
         self._maybe_fail()
         key = self.pk.get(label, "id")
         bucket = self.nodes.setdefault(label, {})
@@ -56,12 +94,35 @@ class InMemoryGraph:
         return len(rows)
 
     def upsert_edges(self, rel: str, from_label: str, to_label: str, rows: List[Dict[str, Any]]) -> int:
+        """
+        Write edges, one per ``(rel, from, to)``; a repeated edge replaces its properties.
+
+        Args:
+            rel: str, the relation type
+            from_label: str, the node type of the sources
+            to_label: str, the node type of the targets
+            rows: list, dicts with ``from``, ``to`` and optional ``attrs``
+
+        Returns:
+            n: int, how many rows were given
+        """
         self._maybe_fail()
         for r in rows:
             self.edges[(rel, r["from"], r["to"])] = {"from_label": from_label, "to_label": to_label, **r.get("attrs", {})}
         return len(rows)
 
     def delete_edges_by_producer(self, rel: str, producer: str, keep: Iterable[tuple]) -> int:
+        """
+        Delete the edges of a relation written by a producer, except the ones to keep.
+
+        Args:
+            rel: str, the relation type
+            producer: str, the producer whose edges are deleted (``prov_producer``)
+            keep: Iterable[tuple], ``(from_id, to_id)`` pairs to keep
+
+        Returns:
+            n: int, how many edges were deleted
+        """
         keep = set(keep)
         gone = [k for k, v in self.edges.items()
                 if k[0] == rel and v.get("prov_producer") == producer and (k[1], k[2]) not in keep]
@@ -70,20 +131,59 @@ class InMemoryGraph:
         return len(gone)
 
     def exists(self, label: str, ids: Sequence[str]) -> set:
+        """
+        The ids that already exist as nodes of a type.
+
+        Args:
+            label: str, the node type
+            ids: Sequence[str], the primary key values to look up
+
+        Returns:
+            found: set, the ids that exist
+        """
         have = self.nodes.get(label, {})
         return {i for i in ids if i in have}
 
     def count(self, label: Optional[str] = None) -> int:
+        """
+        Count nodes.
+
+        Args:
+            label: str, optional, count only this node type (default: all nodes)
+
+        Returns:
+            n: int, the number of nodes
+        """
         if label:
             return len(self.nodes.get(label, {}))
         return sum(len(v) for v in self.nodes.values())
 
     def query(self, cypher: str, params: Optional[Dict[str, Any]] = None):
+        """
+        Not available: the in-memory stand-in has no Cypher.
+
+        Args:
+            cypher: str, the Cypher query
+            params: dict, optional, the query parameters
+
+        Raises:
+            NotImplementedError: always
+        """
         raise NotImplementedError("graph_query needs Neo4j; the in-memory stand-in has no Cypher")
 
 
 class Neo4jGraph:
-    """Neo4j through DACKAR's ``Py2Neo`` wrapper (``upsert_nodes_batch`` / ``upsert_edges_batch``)."""
+    """
+    Neo4j through DACKAR's ``Py2Neo`` wrapper (``upsert_nodes_batch`` / ``upsert_edges_batch``).
+
+    Args:
+        uri: str, the Neo4j connection URI
+        user: str, the user name
+        password: str, the password
+        database: str, optional, the database to use (default: the server's default database)
+        primary_keys: Dict[str, str], optional, node type to its primary key property (default
+            ``id`` for every type)
+    """
 
     name = "graph"
 
@@ -95,9 +195,21 @@ class Neo4jGraph:
         self.pk = primary_keys or {}
 
     def close(self):
+        """
+        Close the connection to Neo4j.
+        """
         self.client.close()
 
     def apply_constraints(self, schema: Dict[str, Any]) -> int:
+        """
+        Create the schema's constraints and indexes in Neo4j.
+
+        Args:
+            schema: dict, a merged schema
+
+        Returns:
+            n: int, how many DDL statements were run
+        """
         from dackar.knowledge_graph.kg_schema_builder_workflow import generate_ddl_from_schema
         ddl = generate_ddl_from_schema(schema)
         for stmt in ddl:
@@ -105,17 +217,52 @@ class Neo4jGraph:
         return len(ddl)
 
     def upsert_nodes(self, label: str, rows: List[Dict[str, Any]]) -> int:
+        """
+        Merge nodes by primary key with one batch upsert.
+
+        Args:
+            label: str, the node type
+            rows: list, the nodes, one property dict each
+
+        Returns:
+            n: int, how many rows were given
+        """
         self.client.upsert_nodes_batch([{"label": label, "attrs": r} for r in rows], db=self.db,
                                        primary_keys=self.pk)
         return len(rows)
 
     def upsert_edges(self, rel: str, from_label: str, to_label: str, rows: List[Dict[str, Any]]) -> int:
+        """
+        Merge edges with one batch upsert, matching endpoints by primary key.
+
+        Args:
+            rel: str, the relation type
+            from_label: str, the node type of the sources
+            to_label: str, the node type of the targets
+            rows: list, dicts with ``from``, ``to`` and optional ``attrs``
+
+        Returns:
+            n: int, how many rows were given
+        """
         self.client.upsert_edges_batch(
             [{"from_label": from_label, "to_label": to_label, "type": rel, "from": r["from"], "to": r["to"],
               "attrs": r.get("attrs", {})} for r in rows], db=self.db, primary_keys=self.pk)
         return len(rows)
 
     def delete_edges_by_producer(self, rel: str, producer: str, keep: Iterable[tuple]) -> int:
+        """
+        Delete the edges of a relation written by a producer, except the ones to keep.
+
+        The pairs to keep are matched on the endpoints' ``id`` property.
+
+        Args:
+            rel: str, the relation type
+            producer: str, the producer whose edges are deleted (``prov_producer``)
+            keep: Iterable[tuple], ``(from_id, to_id)`` pairs to keep
+
+        Returns:
+            n: int, how many edges were deleted
+        """
         from dackar.knowledge_graph.py2neo import _safe_token
         rel = _safe_token(rel, "relationship type")
         keep = [{"f": f, "t": t} for f, t in keep]
@@ -126,6 +273,16 @@ class Neo4jGraph:
         return int(res[0]["n"]) if res else 0
 
     def exists(self, label: str, ids: Sequence[str]) -> set:
+        """
+        The ids that already exist as nodes of a type.
+
+        Args:
+            label: str, the node type
+            ids: Sequence[str], the primary key values to look up
+
+        Returns:
+            found: set, the ids that exist
+        """
         from dackar.knowledge_graph.py2neo import _safe_token
         label = _safe_token(label, "label")
         key = _safe_token(self.pk.get(label, "id"), "primary key")
@@ -134,17 +291,41 @@ class Neo4jGraph:
         return {r["id"] for r in res}
 
     def count(self, label: Optional[str] = None) -> int:
+        """
+        Count nodes.
+
+        Args:
+            label: str, optional, count only this node type (default: all nodes)
+
+        Returns:
+            n: int, the number of nodes
+        """
         from dackar.knowledge_graph.py2neo import _safe_token
         q = f"MATCH (n:`{_safe_token(label, 'label')}`) RETURN count(n) AS n" if label else "MATCH (n) RETURN count(n) AS n"
         return int(self.client.query(q, db=self.db)[0]["n"])
 
     def query(self, cypher: str, params: Optional[Dict[str, Any]] = None):
+        """
+        Run a Cypher query.
+
+        Args:
+            cypher: str, the Cypher query
+            params: dict, optional, the query parameters
+
+        Returns:
+            records: list, the query's result records
+        """
         return self.client.query(cypher, params or {}, db=self.db)
 
 
 # ====================================================================================== content
 class InMemoryContent:
-    """Test stand-in for Chroma: ids, texts, metadata and vectors in dicts."""
+    """
+    Test stand-in for Chroma: ids, texts, metadata and vectors in dicts.
+
+    Entries are kept as ``{id: {"text", "meta", "vec"}}``. Set ``fail_next`` to N to make the next
+    N upserts raise.
+    """
 
     name = "content"
 
@@ -153,6 +334,22 @@ class InMemoryContent:
         self.fail_next = 0
 
     def upsert(self, ids, texts, metadatas, embeddings) -> int:
+        """
+        Write entries; reference fields (``ref_*``) already on an entry survive a re-upsert.
+
+        Args:
+            ids: Sequence[str], the entry ids (text hashes)
+            texts: Sequence[str], the texts
+            metadatas: Sequence[dict], the metadata of each entry
+            embeddings: Sequence[Sequence[float]], the vector of each entry
+
+        Returns:
+            n: int, how many entries were written
+
+        Raises:
+            ValueError: if an id appears twice in one call
+            ConnectionError: if ``fail_next`` is above zero (simulated failure)
+        """
         ids = list(ids)
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate ids in one upsert (Chroma rejects these too)")
@@ -166,6 +363,19 @@ class InMemoryContent:
         return len(ids)
 
     def add_refs(self, ids: Sequence[str], key: str, values: Sequence[str]) -> int:
+        """
+        Add reference values to entries' metadata field ``key``, kept as a ``|``-joined string.
+
+        Values already in the field are not added again. Ids with no entry are skipped.
+
+        Args:
+            ids: Sequence[str], the entry ids, one per value
+            key: str, the metadata field, e.g. ``ref_<relation>``
+            values: Sequence[str], the values to add, paired with ``ids`` by position
+
+        Returns:
+            n: int, how many distinct ids had an entry
+        """
         n = 0
         for i, vs in _group_refs(ids, values).items():
             if i in self.rows:
@@ -176,12 +386,39 @@ class InMemoryContent:
         return n
 
     def get(self, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """
+        Entries by id.
+
+        Args:
+            ids: Sequence[str], the entry ids
+
+        Returns:
+            entries: dict, id to its entry (``text``, ``meta``, ``vec``) for the ids that exist
+        """
         return {i: self.rows[i] for i in ids if i in self.rows}
 
     def count(self) -> int:
+        """
+        Count entries.
+
+        Returns:
+            n: int, the number of entries
+        """
         return len(self.rows)
 
     def query(self, vector, top_k: int = 10, where: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """
+        Nearest entries to a query vector by cosine similarity.
+
+        Args:
+            vector: Sequence[float], the query embedding
+            top_k: int, optional, how many entries to return (default 10)
+            where: dict, optional, metadata values an entry must match exactly
+
+        Returns:
+            hits: list, dicts with ``id``, ``score`` (cosine similarity), ``text`` and ``meta``,
+                best first
+        """
         q = np.asarray(vector, dtype=float)
         hits = []
         for i, r in self.rows.items():
@@ -193,7 +430,20 @@ class InMemoryContent:
 
 
 class ChromaContent:
-    """Local persistent Chroma collection with precomputed embeddings (cosine space)."""
+    """
+    Local persistent Chroma collection with precomputed embeddings (cosine space).
+
+    The collection is created when missing. When ``embed_model`` is given it is recorded in the
+    collection's metadata, so a later run with another model is refused.
+
+    Args:
+        path: str, the folder of the persistent Chroma store
+        collection: str, the collection name
+        embed_model: str, optional, the name of the embedding model the vectors come from
+
+    Raises:
+        ValueError: if the collection already holds vectors from a different embedding model
+    """
 
     name = "content"
     MAX_BATCH = 5000                     # under chromadb's own batch limit
@@ -214,6 +464,19 @@ class ChromaContent:
             self.col.modify(metadata={**(self.col.metadata or {}), "embed_model": embed_model})
 
     def upsert(self, ids, texts, metadatas, embeddings) -> int:
+        """
+        Write entries in batches of ``MAX_BATCH``; reference fields (``ref_*``) already on an entry
+        survive a re-upsert.
+
+        Args:
+            ids: Sequence[str], the entry ids (text hashes)
+            texts: Sequence[str], the texts
+            metadatas: Sequence[dict], the metadata of each entry
+            embeddings: Sequence[Sequence[float]], the vector of each entry
+
+        Returns:
+            n: int, how many entries were written
+        """
         ids = list(ids)
         if not ids:
             return 0
@@ -228,6 +491,20 @@ class ChromaContent:
         return len(ids)
 
     def add_refs(self, ids: Sequence[str], key: str, values: Sequence[str]) -> int:
+        """
+        Add reference values to entries' metadata field ``key``, kept as a ``|``-joined string.
+
+        Values already in the field are not added again, and only entries that gain a value are
+        updated. Ids with no entry are skipped. Reads and updates go in batches of ``MAX_BATCH``.
+
+        Args:
+            ids: Sequence[str], the entry ids, one per value
+            key: str, the metadata field, e.g. ``ref_<relation>``
+            values: Sequence[str], the values to add, paired with ``ids`` by position
+
+        Returns:
+            n: int, how many distinct ids had an entry
+        """
         grouped = _group_refs(ids, values)
         uniq = list(grouped)
         by_id: Dict[str, Any] = {}
@@ -250,7 +527,15 @@ class ChromaContent:
         return len(by_id)
 
     def get(self, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
-        """Entries by id, in batches: chromadb's store caps the ids in one query (SQLite variables)."""
+        """
+        Entries by id, in batches: chromadb's store caps the ids in one query (SQLite variables).
+
+        Args:
+            ids: Sequence[str], the entry ids
+
+        Returns:
+            entries: dict, id to its entry (``text``, ``meta``) for the ids that exist
+        """
         ids, out = list(ids), {}
         for s in range(0, len(ids), self.MAX_BATCH):
             got = self.col.get(ids=ids[s:s + self.MAX_BATCH], include=["documents", "metadatas"])
@@ -258,9 +543,27 @@ class ChromaContent:
         return out
 
     def count(self) -> int:
+        """
+        Count entries.
+
+        Returns:
+            n: int, the number of entries in the collection
+        """
         return self.col.count()
 
     def query(self, vector, top_k: int = 10, where: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """
+        Nearest entries to a query vector.
+
+        Args:
+            vector: Sequence[float], the query embedding
+            top_k: int, optional, how many entries to return (default 10)
+            where: dict, optional, a Chroma metadata filter
+
+        Returns:
+            hits: list, dicts with ``id``, ``score`` (1 minus the cosine distance), ``text`` and
+                ``meta``, best first
+        """
         r = self.col.query(query_embeddings=[list(map(float, vector))], n_results=top_k, where=where or None,
                            include=["documents", "metadatas", "distances"])
         return [{"id": i, "score": 1.0 - d, "text": t, "meta": m}

@@ -11,11 +11,12 @@ the git-ignored ``run/`` folder. One command runs the five steps in order:
 4. **analyze**: every method in order (``runner.py``);
 5. **present**: the dashboard, built from this run's findings, in ``run/artifacts/dashboard.html``.
 
-**Review points** (rule §2f-3): after the ingest report, and after each method marked for review
-(A1, A3, A4, A5, A9, A10). At each, the command prints what to review and stops. The person adjusts
-the profile if needed, then runs the command again with ``--approve <point>`` (``ingest``, ``A1``,
-...). The output under review is written to ``run/review/<point>.json``. An approval covers that output: it is kept in ``run/state.json`` as a fingerprint
-of that output, so a later change (a profile edit, new data) stops the run there again.
+**Review points**: after the ingest report, and after each method marked for review (A1, A3, A4,
+A5, A9, A10). At each, the command prints what to review and stops. The person adjusts the profile
+if needed, then runs the command again with ``--approve <point>`` (``ingest``, ``A1``, ...). The
+output under review is written to ``run/review/<point>.json``. An approval covers that output: it is
+kept in ``run/state.json`` as a fingerprint of that output, so a later change (a profile edit, new
+data) stops the run there again.
 
 Resuming: ingest and load are skipped when unchanged. The analysis always reruns from its first
 method, since methods pass large tables to each other in memory; its expensive parts (NER,
@@ -45,6 +46,15 @@ LOAD_KEYS = ("codes", "embeddings", "problem_filter", "patterns", "text")
 
 
 def _strip(x: Any) -> Any:
+    """
+    A copy of a value with the ``VOLATILE`` keys removed from every dict in it, at any depth.
+
+    Args:
+        x: Any, the value (dicts and lists are walked, anything else is kept as is)
+
+    Returns:
+        value: Any, the value without its volatile keys
+    """
     if isinstance(x, dict):
         return {k: _strip(v) for k, v in x.items() if k not in VOLATILE}
     if isinstance(x, list):
@@ -53,10 +63,31 @@ def _strip(x: Any) -> Any:
 
 
 def fingerprint(x: Any) -> str:
+    """
+    A short fingerprint of a value, the same for the same content whatever the run.
+
+    The ``VOLATILE`` keys are left out and dict keys are sorted before hashing.
+
+    Args:
+        x: Any, the value (anything JSON can write, other values as their string)
+
+    Returns:
+        fingerprint: str, the first 16 hex digits of the SHA-1 of the value's JSON
+    """
     return hashlib.sha1(json.dumps(_strip(x), sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def _file_stats(manifest: Dict[str, Any], env: Dict[str, str]) -> List[Any]:
+    """
+    Path, size and modification time of every file the manifest's sources name.
+
+    Args:
+        manifest: dict, the manifest
+        env: dict, the environment the manifest's roots are expanded with
+
+    Returns:
+        stats: list, ``[path, size, mtime]`` per file; size and time are None for a missing file
+    """
     out = []
     for src in manifest.get("sources", []):
         for f in _source_files(src, manifest, env):
@@ -66,6 +97,16 @@ def _file_stats(manifest: Dict[str, Any], env: Dict[str, str]) -> List[Any]:
 
 
 class Plant:
+    """
+    One plant folder and its run state (``run/state.json``): steps done and approvals.
+
+    The state holds ``steps`` (a fingerprint of the inputs of each step done), ``approved``
+    (review point to the fingerprint of the output approved there) and, while the run waits,
+    ``pending`` (the point and the fingerprint of the output shown).
+
+    Args:
+        plant_dir: str, the plant folder (``manifest.yaml``, optional ``profile.yaml``, ``run/``)
+    """
     def __init__(self, plant_dir: str):
         self.dir = plant_dir
         self.manifest = os.path.join(plant_dir, "manifest.yaml")
@@ -78,12 +119,25 @@ class Plant:
         self.state.setdefault("approved", {})
 
     def save(self) -> None:
+        """
+        Write the run state to ``run/state.json``.
+        """
         os.makedirs(self.run_dir, exist_ok=True)
         with open(self.state_path, "w") as fh:
             json.dump(self.state, fh, indent=2)
 
     def approve(self, point: str) -> None:
-        """Approve what the person was last shown at ``point``."""
+        """
+        Approve what the person was last shown at ``point``.
+
+        The fingerprint of the pending output becomes the approved one for that point.
+
+        Args:
+            point: str, the review point (``ingest``, ``A1``, ...)
+
+        Raises:
+            SystemExit: if the run is not waiting at ``point``
+        """
         pending = self.state.get("pending") or {}
         if pending.get("point") != point:
             raise SystemExit(f"nothing to approve at '{point}': the run is waiting at "
@@ -93,7 +147,20 @@ class Plant:
         print(f"approved: {point}")
 
     def review(self, point: str, output: Any, what: str) -> bool:
-        """True when ``point`` is approved at this output; else record it as pending and say what to review."""
+        """
+        True when ``point`` is approved at this output; else record it as pending and say what to review.
+
+        When not approved, the output is written to ``run/review/<point>.json`` and the command to
+        approve it is printed.
+
+        Args:
+            point: str, the review point (``ingest`` or a method code)
+            output: Any, the output under review
+            what: str, what to review, printed under the point's name
+
+        Returns:
+            approved: bool, True when the approved fingerprint for ``point`` matches this output
+        """
         fp = fingerprint(output)
         if self.state["approved"].get(point) == fp:
             return True
@@ -113,12 +180,35 @@ class Plant:
 
 
 def _review_text(out: Dict[str, Any]) -> str:
+    """
+    A one-line summary of a method's findings for its review point.
+
+    Args:
+        out: dict, the method's findings
+
+    Returns:
+        text: str, the plain (number or string) findings that are not volatile, and the review file
+            when the findings name one
+    """
     counts = {k: v for k, v in out.items() if isinstance(v, (int, float, str)) and k not in VOLATILE}
     extra = f"\n  review file: {out['review_file']}" if out.get("review_file") else ""
     return f"  {counts}{extra}"
 
 
 def run_plant(plant_dir: str, approve: Optional[str] = None, env: Optional[Dict[str, str]] = None) -> int:
+    """
+    Run one plant's five steps in order, stopping at the first review point not yet approved.
+
+    Args:
+        plant_dir: str, the plant folder
+        approve: str, optional, a review point to approve before running
+        env: dict, optional, the environment (``NEO4J_URI``, the manifest's roots); the process
+            environment when not given
+
+    Returns:
+        code: int, 0 when the page is built, 3 (``STOPPED``) when stopped at a review point, 1 when
+            the manifest check fails
+    """
     from . import ingest as I
     from .analyze import analyze
     from .present import present
@@ -164,6 +254,17 @@ def run_plant(plant_dir: str, approve: Optional[str] = None, env: Optional[Dict[
     stopped: List[str] = []
 
     def stop_at(m, out):
+        """
+        Whether the analysis stops after a method marked for review.
+
+        Args:
+            m: Method, the method that just ran
+            out: dict, its findings
+
+        Returns:
+            stop: bool, False when its output is approved; else True, and its code is kept in
+                ``stopped``
+        """
         if pl.review(m.code, out, _review_text(out)):
             return False
         stopped.append(m.code)
@@ -183,6 +284,15 @@ def run_plant(plant_dir: str, approve: Optional[str] = None, env: Optional[Dict[
 
 
 def main(argv: List[str]) -> int:
+    """
+    Command line: run one plant (``<plant_dir> [--approve POINT]``).
+
+    Args:
+        argv: list, the command-line arguments
+
+    Returns:
+        code: int, the exit code of ``run_plant``
+    """
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("plant_dir")
     ap.add_argument("--approve", default=None, metavar="POINT",

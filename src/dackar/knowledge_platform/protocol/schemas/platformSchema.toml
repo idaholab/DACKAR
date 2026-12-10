@@ -1,14 +1,12 @@
-# Platform node and relation types needed by the plant-dashboard workflow that the curated DACKAR
-# schemas (knowledge_graph/schemas/) do not have yet.
+# Knowledge platform node and relation types: operator-log entries and what analysis derives from
+# them (recurring issues, work-order threads), and equipment known only from free text until an
+# equipment list or model names it.
 #
-# PROPOSAL, kept with the platform until reviewed. To join the curated set it moves to
-# knowledge_graph/schemas/ on a branch off main, where it also gains the bfo_category tag that MR#85
-# added to every curated node (this branch predates that change).
-#
-# Grounded in: contract.yaml schema_gaps, and cross_project_analysis.md §2f rules 1 (provisional
-# equipment) and 2 (derived concepts).
+# Used by the knowledge platform's plant-dashboard workflow. Two rules from the platform design shape
+# it: equipment found in text is provisional until merged into a listed element_usage, and derived
+# concepts (issue clusters, threads) get ids minted from their producer and sorted member ids.
 
-title = "Knowledge Platform Schema (proposal)"
+title = "Knowledge Platform Schema"
 version = "0.1"
 
 # ============================================================
@@ -35,7 +33,7 @@ node_properties = [
 
 [node.provisional_equipment]
 primary_key = "id"
-node_description = "Equipment known only from an ID written in free text (rule §2f-1). Merged into an element_usage, keeping its id and edges, when an equipment list or model with that ID is ingested."
+node_description = "Equipment known only from an ID written in free text. Merged into an element_usage, keeping its id and edges, when an equipment list or model with that ID is ingested."
 node_properties = [
   { name = "id",          type = "string", optional = false, description = "Canonical id, e.g. 'plant:equipment:SITE:CV-12345'." },
   { name = "tag",         type = "string", optional = false, description = "The ID as written." },
@@ -45,7 +43,7 @@ node_properties = [
 
 [node.issue_cluster]
 primary_key = "id"
-node_description = "A derived concept (rule §2f-2): log entries that describe the same recurring problem. Its id is minted from the producer and the sorted member ids."
+node_description = "A derived concept: log entries that describe the same recurring problem. Its id is minted from the producer and the sorted member ids."
 node_properties = [
   { name = "id",       type = "string", optional = false, description = "Canonical id minted from producer and members." },
   { name = "kind",     type = "enum",   optional = false, description = "Recurring problem or a condition under a monitoring plan.", enum_values = ["recurring_problem", "monitored_condition"] },
@@ -58,7 +56,7 @@ node_properties = [
 
 [node.work_order_thread]
 primary_key = "id"
-node_description = "A derived concept (rule §2f-2): log entries that cite the same work order at one site."
+node_description = "A derived concept: log entries that cite the same work order at one site."
 node_properties = [
   { name = "id",        type = "string",  optional = false, description = "Canonical id minted from producer and members." },
   { name = "work_order", type = "string", optional = false, description = "The cited work-order number, normalized." },
@@ -80,7 +78,7 @@ from_entity = "log_entry"
 to_entity = "element_usage"
 
 [relation.merged_into]
-relation_description = "A provisional equipment node was merged into a listed element (rule §2f-1)."
+relation_description = "A provisional equipment node was merged into a listed element."
 from_entity = "provisional_equipment"
 to_entity = "element_usage"
 

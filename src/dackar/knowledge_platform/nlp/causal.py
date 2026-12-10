@@ -73,15 +73,46 @@ DEFAULT_OUTCOME_RULES = [
 
 
 def text_key(text: str) -> str:
+    """
+    Cache key of one text.
+
+    Args:
+        text: str, the record text
+
+    Returns:
+        key: str, the sha1 hex digest of the text
+    """
     return hashlib.sha1(text.encode()).hexdigest()
 
 
 def _norm(s: str) -> str:
+    """
+    Lowercase text with runs of white space collapsed to one space, for the grounding check.
+
+    Args:
+        s: str, the text
+
+    Returns:
+        text: str, the normalized text
+    """
     return " ".join(str(s).lower().split())
 
 
 def grounded(rel: Dict[str, Any], text: str) -> bool:
-    """Cause and effect appear near-verbatim in the text; the component shares a word with it."""
+    """
+    Whether a relation is written in the text it was extracted from.
+
+    Cause and effect must appear in the text (after lowercasing and collapsing white space). The
+    component must share with the text at least one of its words longer than two letters (a component
+    with no such word passes).
+
+    Args:
+        rel: dict, a relation with ``component``, ``cause`` and ``effect``
+        text: str, the record text
+
+    Returns:
+        ok: bool, True when the relation is grounded in the text
+    """
     t = _norm(text)
     if _norm(rel["cause"]) not in t or _norm(rel["effect"]) not in t:
         return False
@@ -90,7 +121,19 @@ def grounded(rel: Dict[str, Any], text: str) -> bool:
 
 
 def parse(content: str) -> List[Dict[str, Any]]:
-    """The model's JSON as clean relations; component, cause and effect all required."""
+    """
+    The model's JSON as clean relations; component, cause and effect all required.
+
+    Anything that is not valid JSON with a ``relations`` list gives an empty list; a relation missing
+    any of component, cause or effect is dropped.
+
+    Args:
+        content: str, the model's answer
+
+    Returns:
+        relations: list, dicts with ``component``, ``cause``, ``effect`` (stripped str) and
+            ``conjecture`` (bool)
+    """
     try:
         data = json.loads(content)
     except Exception:  # noqa: BLE001
@@ -109,7 +152,18 @@ def parse(content: str) -> List[Dict[str, Any]]:
 
 
 def build_llm(model: str = MODEL):
-    """A temperature-0, JSON-mode local model, or None when the server or model is unavailable."""
+    """
+    A temperature-0, JSON-mode local model, or None when the server or model is unavailable.
+
+    The model is called once with a short message to check that the server is reachable and the model
+    is pulled.
+
+    Args:
+        model: str, optional, the Ollama model name
+
+    Returns:
+        llm: ChatOllama or None, the model, or None when it cannot be reached
+    """
     try:
         from langchain_ollama import ChatOllama
         llm = ChatOllama(model=model, temperature=0, format="json", num_ctx=8192)
@@ -120,6 +174,18 @@ def build_llm(model: str = MODEL):
 
 
 def extract_one(llm, text: str) -> List[Dict[str, Any]]:
+    """
+    The grounded cause-effect relations the model reads in one record.
+
+    An empty text or a failed call gives no relations; relations that fail ``grounded`` are dropped.
+
+    Args:
+        llm: ChatOllama, the local model from ``build_llm``
+        text: str, the record text
+
+    Returns:
+        relations: list, dicts with ``component``, ``cause``, ``effect`` and ``conjecture``
+    """
     if not text or not text.strip():
         return []
     try:
@@ -131,10 +197,33 @@ def extract_one(llm, text: str) -> List[Dict[str, Any]]:
 
 
 def _cache_path(cache_dir: str, model: str) -> str:
+    """
+    Path of the cache file for one model.
+
+    Args:
+        cache_dir: str, the run's cache folder
+        model: str, the model name
+
+    Returns:
+        path: str, ``<cache_dir>/causal_<model>.jsonl``, the model name lowercased with every run of
+            other characters than letters and digits replaced by ``_``
+    """
     return os.path.join(cache_dir, f"causal_{re.sub(r'[^a-z0-9]+', '_', model.lower())}.jsonl")
 
 
 def load_cache(cache_dir: str, model: str = MODEL) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    The relations already read for one model, from the run cache.
+
+    A line cut short by a stopped run is skipped.
+
+    Args:
+        cache_dir: str, the run's cache folder
+        model: str, optional, the model name
+
+    Returns:
+        cache: dict, ``{text key: [relation, ...]}``, empty when there is no cache file
+    """
     out: Dict[str, List[Dict[str, Any]]] = {}
     path = _cache_path(cache_dir, model)
     if os.path.exists(path):
@@ -150,7 +239,22 @@ def load_cache(cache_dir: str, model: str = MODEL) -> Dict[str, List[Dict[str, A
 
 def extract(texts: List[str], cache_dir: str, model: str = MODEL, llm=None,
             progress_every: int = 100) -> Dict[str, List[Dict[str, Any]]]:
-    """Read each text not yet cached; append each result to the cache as it comes."""
+    """
+    Read each text not yet cached; append each result to the cache as it comes.
+
+    Each distinct text not in the cache is read once, in order. When no model is available, the texts
+    are left unread and the cache is returned as it is.
+
+    Args:
+        texts: list, the record texts
+        cache_dir: str, the run's cache folder
+        model: str, optional, the Ollama model name
+        llm: ChatOllama, optional, a model to use; None builds one with ``build_llm``
+        progress_every: int, optional, texts between progress messages
+
+    Returns:
+        cache: dict, ``{text key: [relation, ...]}`` for every text read so far, cached or new
+    """
     done = load_cache(cache_dir, model)
     todo = list(dict.fromkeys(t for t in texts if text_key(t) not in done))
     if not todo:
@@ -175,6 +279,16 @@ def extract(texts: List[str], cache_dir: str, model: str = MODEL, llm=None,
 
 
 def outcome_family(effect: str, rules: Optional[List[List[str]]] = None) -> str:
+    """
+    The outcome group of an effect: the label of the first rule whose pattern matches.
+
+    Args:
+        effect: str, the effect phrase
+        rules: list, optional, ``[pattern, label]`` pairs in order; None means ``DEFAULT_OUTCOME_RULES``
+
+    Returns:
+        outcome: str, the matching label, or "other" when no rule matches
+    """
     e = str(effect).lower()
     for rx, label in rules or DEFAULT_OUTCOME_RULES:
         if re.search(rx, e):
@@ -183,15 +297,44 @@ def outcome_family(effect: str, rules: Optional[List[List[str]]] = None) -> str:
 
 
 def norm_phrase(s: str) -> str:
-    """Lowercase; drop a leading unit or panel number and train letters; keep equipment IDs."""
+    """
+    A component or cause phrase in a form that groups well.
+
+    Lowercase; characters other than letters, digits, ``/``, ``&`` and ``-`` become spaces; a leading
+    unit or panel number and leading single train letters are dropped; equipment ids are kept.
+
+    Args:
+        s: str, the phrase
+
+    Returns:
+        phrase: str, the normalized phrase
+    """
     s = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9/&\- ]", " ", str(s).lower())).strip()
     s = re.sub(r"^(?:\d{3}-\d{3}\s+)?\d+[a-z]?\s+(?=[a-z])", "", s)
     return re.sub(r"^(?:[a-z]\s+)+", "", s)
 
 
 def summarize(E: pd.DataFrame, cache: Dict[str, Any], rules=None, top_n: int = 12) -> Dict[str, Any]:
-    """Per site: totals, outcome groups with their most frequent (component, cause), and the stated
-    causes per issue. ``E`` rows need ``site``, ``text``, ``cause`` and optionally ``issue``."""
+    """
+    Per site: totals, outcome groups with their most frequent (component, cause), and the stated
+    causes per issue.
+
+    Only rows flagged ``cause`` whose text is in the cache count. Counts ``n`` are distinct entries;
+    ``n_conj`` is how many of them are hedged.
+
+    Args:
+        E: pd.DataFrame, the entries, with ``site``, ``text``, ``cause`` (bool) and optionally ``issue``
+        cache: dict, ``{text key: [relation, ...]}`` from ``extract`` or ``load_cache``
+        rules: list, optional, outcome rules for ``outcome_family``; None means the defaults
+        top_n: int, optional, the most outcome groups kept per site
+
+    Returns:
+        summary: dict, per site: ``read`` (entries read), ``with_relation`` (entries with a relation),
+            ``relations``, ``hedged``, ``outcomes`` (list, largest first, of ``{"outcome", "n",
+            "n_conj", "mechanisms"}``, mechanisms being the top five ``{"component", "cause", "n",
+            "n_conj"}``) and ``by_issue`` (``{issue: top four {"component", "cause", "outcome", "n",
+            "n_conj"}}``)
+    """
     rows = []
     for idx, r in E[E["cause"]].iterrows():
         rels = cache.get(text_key(r["text"]))

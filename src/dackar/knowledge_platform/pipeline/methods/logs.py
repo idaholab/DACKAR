@@ -1,9 +1,9 @@
 """Operator-log methods that compare sites and follow work orders: A1b site comparison, A7 threads.
 
-Ported from the eSOMS site-comparison and work-order-thread notebooks, so results are unchanged; they
-read the ingested records (``operator_log``) instead of the raw export, and every pattern from the plant
-profile (``site_comparison`` and ``threads``, each its own set: the notebooks used different versions of
-the work-order, event and equipment-word patterns, and each method keeps its own).
+Ported from the first plant's site-comparison and work-order-thread analyses, so results are unchanged;
+they read the ingested records (``operator_log``) instead of the raw export, and every pattern from the
+plant profile (``site_comparison`` and ``threads``, each its own set: the two analyses used different
+versions of the work-order, event and equipment-word patterns, and each method keeps its own).
 """
 from __future__ import annotations
 
@@ -20,15 +20,46 @@ LOG = "operator_log"
 
 
 def _sub(profile: Profile, section: str) -> Profile:
-    """A section of the profile with its own ``patterns`` (``threads``, ``site_comparison``)."""
+    """
+    A section of the profile with its own ``patterns`` (``threads``, ``site_comparison``).
+
+    Args:
+        profile: Profile, the merged plant profile
+        section: str, the profile section whose ``patterns`` are used
+
+    Returns:
+        sub: Profile, a profile holding only that section's patterns (empty when it has none)
+    """
     return Profile({"patterns": (profile.get(section) or {}).get("patterns") or {}})
 
 
 def _pct(x, n) -> float:
+    """
+    A count as a percentage of a total.
+
+    Args:
+        x: int, the count
+        n: int, the total
+
+    Returns:
+        pct: float, 100 x ``x`` / ``n``, or 0.0 when ``n`` is 0
+    """
     return 100.0 * x / n if n else 0.0
 
 
 def _log(ctx: Context) -> pd.DataFrame:
+    """
+    The operator log as a working frame for the methods in this module.
+
+    Args:
+        ctx: Context, the run context, read for its ``operator_log`` records
+
+    Returns:
+        log: pd.DataFrame, one row per record with ``site`` (string), ``text`` (string, stripped, empty
+            when missing), ``date`` and ``ts`` (datetime; the entry time when the record has one, else
+            the date), plus ``entry_type``, ``position``, ``unit``, ``author`` and every ``attr.*``
+            column the records carry
+    """
     df = ctx.frame(LOG)
     out = pd.DataFrame({"site": df["site"].astype("string"), "text": df["text"].fillna("").astype("string").str.strip(),
                         "date": pd.to_datetime(df["date"])})
@@ -43,8 +74,30 @@ def _log(ctx: Context) -> pd.DataFrame:
 
 # ======================================================================== A1b site comparison
 def _a1b(ctx: Context) -> Dict[str, Any]:
-    """Logging practice, content and trends per site. Distinct users are not counted: personnel ids
-    are never loaded into analysis (``analyze.SKIP_COLS``)."""
+    """
+    A1b site comparison: logging practice, content and trends per site.
+
+    Distinct users are not counted: personnel ids are never loaded into analysis
+    (``analyze.SKIP_COLS``). Content features are computed once per distinct text. Reads the profile
+    section ``site_comparison``: its ``patterns`` (``date``, ``time``, ``xref``, ``equip``, ``sys``,
+    ``noun``), ``flags`` (``{attr flag: label}``, the share of entries carrying each), ``excluded_prefixes``
+    (equipment-tag prefixes not counted as tags) and ``events`` (``{name: pattern}``, the share of
+    entries matching each). Sets nothing in ``ctx.data`` and writes nothing to the graph.
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        findings: dict, ``sites`` (sorted site list); ``practice`` (per site: entry counts, share
+            distinct, median length, first and last year, entry types and positions used, the profile
+            flags and the share open); ``content`` (per site, over distinct entries: shares naming
+            equipment by tag or by word, citing a work order or a work or action request, distinct work
+            orders cited, the share for each event, and for ``trip*`` and ``failure*`` events the shares
+            naming equipment and citing a work order); ``years`` (``{year: {site: entries}}``);
+            ``trend`` (``{year: {"<measure>|<site>": value}}`` for entries, work-order citations per
+            1,000 and, when those events are defined, trip/scram and failure/degraded per 1,000).
+            Missing values are None.
+    """
     cfg = ctx.profile.get("site_comparison") or {}
     p = _sub(ctx.profile, "site_comparison")
     df = _log(ctx)
@@ -75,6 +128,19 @@ def _a1b(ctx: Context) -> Dict[str, Any]:
     events = {k: __import__("re").compile(v) for k, v in (cfg.get("events") or {}).items()}
 
     def features(s):
+        """
+        Equipment and cross-reference features of one distinct text, dates and times blanked first.
+
+        Args:
+            s: str, the entry text
+
+        Returns:
+            tuple: (prefixes, xrefs, has_sys)
+
+                - prefixes: set, the equipment-tag prefixes found, less the excluded ones
+                - xrefs: set, the cross-references as ``<kind>-<number>`` with leading zeros dropped
+                - has_sys: bool, whether the ``sys`` pattern matches
+        """
         s2 = time_re.sub(" ", date_re.sub(" ", s.upper()))
         pref = set()
         for m in equip_re.finditer(s2):
@@ -139,7 +205,29 @@ A1b_site_comparison = Method("A1b", "site comparison", "sitecompare-v1",
 
 # ========================================================================== A7 work-order threads
 def threads(ctx: Context):
-    """(threads table, deduplicated thread entries) from the operator log."""
+    """
+    Work-order threads from the operator log: the entries citing each work order, per site.
+
+    Reads the patterns of the profile section ``threads``: ``date`` and ``time`` (blanked before
+    matching), ``wo`` (work-order citations), ``event`` and ``not_event`` (event wording, with the
+    ``not_event`` matches blanked first), ``planned`` (planned-work wording), ``tag`` and ``noun``
+    (equipment). An entry citing several work orders is in each of their threads. A repeated text counts
+    once, at its first time. Each thread gets a kind: "no event", "event first" (no entry before the
+    first event), "same day" (the lead-up is under one day), "planned-work lead-up" (at least half the
+    entries before the event are planned work) or "precursor candidate".
+
+    Args:
+        ctx: Context, the run context
+
+    Returns:
+        tuple: (threads, entries)
+
+            - threads: pd.DataFrame, indexed by (``site``, ``wo``), with ``n_distinct``, ``first``, ``last``,
+              ``n_event``, ``any_equip``, ``n_mentions``, ``span_days``, ``first_event``,
+              ``n_before_event``, ``lead_days``, ``planned_share_before`` and ``kind``
+            - entries: pd.DataFrame, the deduplicated thread entries, one row per (site, work order, text),
+              with ``site``, ``ts``, ``etype``, ``text``, ``wo``, ``event``, ``equip`` and ``planned``
+    """
     p = _sub(ctx.profile, "threads")
     df = _log(ctx)
     df["etype"] = df["entry_type"].astype("string").str.strip().str.upper() if "entry_type" in df else pd.NA
@@ -174,6 +262,16 @@ def threads(ctx: Context):
     th["planned_share_before"] = before.groupby(["site", "wo"])["planned"].mean().reindex(th.index).fillna(0).round(2)
 
     def kind(r):
+        """
+        The kind of one thread, from its first event and lead-up.
+
+        Args:
+            r: pd.Series, one row of the threads table
+
+        Returns:
+            kind: str, "no event", "event first", "same day", "planned-work lead-up" or
+                "precursor candidate"
+        """
         if pd.isna(r["first_event"]):
             return "no event"
         if r["n_before_event"] == 0:
@@ -186,8 +284,23 @@ def threads(ctx: Context):
 
 
 def worked_example(d: pd.DataFrame, wx: Dict[str, Any]) -> Dict[str, Any]:
-    """The thread the profile names by a keyword its entries contain, as quarters of each class of entry.
-    Samples are text hashes; the page builder fetches their text."""
+    """
+    The thread the profile names by a keyword its entries contain, as quarters of each class of entry.
+
+    The thread is the (site, work order) with the most entries containing the keyword. Samples are six
+    entries spread evenly over the entries in the sample classes; they are given as text hashes, and the
+    page builder fetches their text.
+
+    Args:
+        d: pd.DataFrame, the deduplicated thread entries from ``threads``
+        wx: dict, the profile's ``worked_example``: ``keyword`` (pattern matched on uppercased text),
+            ``classes`` (``{class: pattern}``) and ``sample_classes`` (the classes samples are drawn from)
+
+    Returns:
+        example: dict, ``site``, ``wo``, ``first`` and ``last`` (month and year), ``days``,
+            ``n_entries``, ``n_<class>`` per class, ``quarters`` (list of ``{"q": quarter, <class>:
+            count}``) and ``samples`` (list of ``{"date", "text_hash"}``)
+    """
     rows = d[d["text"].str.upper().str.contains(wx["keyword"])]
     site, wo = rows.groupby(["site", "wo"]).size().sort_values(ascending=False).index[0]
     t = d[(d["site"] == site) & (d["wo"] == wo)].sort_values("ts").copy()

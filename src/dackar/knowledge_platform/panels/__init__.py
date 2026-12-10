@@ -1,6 +1,7 @@
 """Dashboard panels: one folder per panel, shown in order when the findings it needs exist.
 
 A panel folder holds:
+
 - ``panel.html``: its section. ``{{mark}}`` is replaced by the section mark (numbered from the panels
   shown, so adding or dropping one renumbers the rest);
 - ``panel.js``: its script, run in a block of its own after the page frame's shared helpers
