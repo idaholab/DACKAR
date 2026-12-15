@@ -19,6 +19,9 @@ version = "1.0"
 # entries that apply and remove a record bound the period during which the
 # equipment was under that control (e.g., isolated for maintenance).
 #
+# NLP entities extracted from entry text attach via refers (to nuclear_entity)
+# and has_temporal_reference (to temporal_entity), as for condition reports.
+#
 # ============================================================
 # NODE ENTITIES
 # ============================================================
@@ -80,3 +83,13 @@ to_entity = "work_order"
 relation_description = "Indicates that a log entry cites a condition report."
 from_entity = "log_entry"
 to_entity = "condition_report"
+
+[relation.refers]
+relation_description = "Indicates that a nuclear-relevant entity (material, chemical, failure mode, degradation mechanism, component, and similar) extracted by NLP is referenced in the text of an operator log entry. The extracted mention is grounded into the structured model through the resolves_to_* relations of nuclearEntitySchema."
+from_entity = "log_entry"
+to_entity = "nuclear_entity"
+
+[relation.has_temporal_reference]
+relation_description = "Indicates that the text of an operator log entry mentions an explicit or implicit reference to a point or span in time."
+from_entity = "log_entry"
+to_entity = "temporal_entity"

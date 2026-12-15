@@ -71,7 +71,9 @@ try:
         GraphBatch,
         _prefix,
         apply_schema_constraints,
+        build_bfo_category_map,
         build_primary_key_map,
+        build_relation_bounds_map,
         ingest_graph_toml,
         load_and_merge_schemas,
     )
@@ -81,7 +83,9 @@ except ModuleNotFoundError:  # pragma: no cover - bare-script fallback
         GraphBatch,
         _prefix,
         apply_schema_constraints,
+        build_bfo_category_map,
         build_primary_key_map,
+        build_relation_bounds_map,
         ingest_graph_toml,
         load_and_merge_schemas,
     )
@@ -433,8 +437,18 @@ def ingest_fmea_to_neo4j(
         database=database,
     )
     LOGGER.info("Built FMEA graph: %d nodes, %d edges", len(nodes), len(edges))
-    primary_keys = build_primary_key_map(load_and_merge_schemas(schema_paths))
-    ingest_graph_toml(client, nodes, edges, database=database, primary_keys=primary_keys)
+    merged_schema = load_and_merge_schemas(schema_paths)
+    # Same maps as the workflow-artifact ingestion path, so FMEA nodes get their
+    # bfo_category as a second label and bounded edge values are range-checked.
+    ingest_graph_toml(
+        client,
+        nodes,
+        edges,
+        database=database,
+        primary_keys=build_primary_key_map(merged_schema),
+        bfo_categories=build_bfo_category_map(merged_schema),
+        relation_bounds=build_relation_bounds_map(merged_schema),
+    )
     return len(nodes), len(edges)
 
 

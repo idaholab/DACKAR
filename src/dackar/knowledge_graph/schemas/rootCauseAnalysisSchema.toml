@@ -12,6 +12,9 @@ version = "1.3"
 # 1. [MEDIUM]  rca_case gains analysis_method, discussion and conclusions.
 # 2. [MEDIUM]  rca_case.start_date and rca_case.status are now optional.
 # 3. [MEDIUM]  causal_factor gains cause_code (raw plant cause code).
+# 4. [MEDIUM]  Added refers (rca_case → nuclear_entity) and
+#              has_temporal_reference (rca_case → temporal_entity) for NLP
+#              entities extracted from the discussion and conclusions text.
 #
 # ============================================================
 
@@ -84,3 +87,13 @@ to_entity = "causal_factor"
 relation_description = "Links a corrective action to a work order that implements it."
 from_entity = "corrective_action"
 to_entity = "work_order"
+
+[relation.refers]
+relation_description = "Indicates that a nuclear-relevant entity (material, chemical, failure mode, degradation mechanism, component, and similar) extracted by NLP is referenced in the discussion or conclusions text of an RCA case. The extracted mention is grounded into the structured model through the resolves_to_* relations of nuclearEntitySchema."
+from_entity = "rca_case"
+to_entity = "nuclear_entity"
+
+[relation.has_temporal_reference]
+relation_description = "Indicates that the discussion or conclusions text of an RCA case mentions an explicit or implicit reference to a point or span in time."
+from_entity = "rca_case"
+to_entity = "temporal_entity"

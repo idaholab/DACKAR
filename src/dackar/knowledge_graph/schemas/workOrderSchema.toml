@@ -20,6 +20,8 @@ version = "1.1"
 #              "completed"). Existing values are unchanged.
 # 4. [MEDIUM]  work_order.created_on and work_order.description are now
 #              optional: source extracts may carry neither.
+# 5. [MEDIUM]  Added refers (work_task → nuclear_entity) so NLP entities
+#              extracted from a task's report text have a declared target.
 #
 # ============================================================
 
@@ -93,3 +95,8 @@ to_entity = "element_usage"
 relation_description = "Indicates that the work order is a follow-up to a previous work order, forming a chain of related actions or investigations."
 from_entity = "work_order"
 to_entity = "work_order"
+
+[relation.refers]
+relation_description = "Indicates that a nuclear-relevant entity (material, chemical, failure mode, degradation mechanism, component, and similar) extracted by NLP is referenced in the report text of a work task. The extracted mention is grounded into the structured model through the resolves_to_* relations of nuclearEntitySchema."
+from_entity = "work_task"
+to_entity = "nuclear_entity"
