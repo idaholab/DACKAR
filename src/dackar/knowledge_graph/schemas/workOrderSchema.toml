@@ -1,5 +1,27 @@
 title = "Work Order Graph Schema"
-version = "1.0"
+version = "1.1"
+
+# ============================================================
+# CHANGELOG v1.0 → v1.1
+# ============================================================
+#
+# Driven by a plant work-order history extract, in which one work order holds
+# many work tasks (often one, sometimes dozens) and status, status date, title
+# and type are order-level while dates, report text and (sometimes) equipment
+# are task-level.
+#
+# 1. [HIGH]    Added `work_task` node and has_task (work_order → work_task) and
+#              performed_on (work_task → element_usage) relations.
+# 2. [MEDIUM]  work_order gains title, work_order_type (raw plant code; no
+#              normalized category until the code list is known) and
+#              status_date.
+# 3. [MEDIUM]  work_order.status enum extended with "planned", "authorized" and
+#              "closed" (work done and administratively closed, distinct from
+#              "completed"). Existing values are unchanged.
+# 4. [MEDIUM]  work_order.created_on and work_order.description are now
+#              optional: source extracts may carry neither.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -10,13 +32,32 @@ bfo_category = "information_artifact"
 node_description = "Represents a formal directive or request for maintenance, inspection, repair, or operational action within a plant or facility. Work orders are typically generated in response to observed conditions, scheduled tasks, or regulatory requirements."
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the work order." },
-  { name = "created_on", type = "string", optional = false, description = "Date the work order was created." },
+  { name = "title", type = "string", optional = true, description = "Short title of the work order as recorded in the source system." },
+  { name = "work_order_type", type = "string", optional = true, description = "Work order type code as recorded in the source system (e.g., 'PM' preventive maintenance, 'CR' condition-report driven, 'EM' emergency). Kept as the raw plant code: code lists are plant-specific." },
+  { name = "created_on", type = "string", optional = true, description = "Date the work order was created." },
   { name = "due_date", type = "string", optional = true, description = "Target completion date for the work order." },
-  { name = "status", type = "enum", optional = false, description = "Current status of the work order.", enum_values = ["open", "in_progress", "completed", "cancelled"] },
+  { name = "status", type = "enum", optional = false, description = "Current status of the work order. 'planned' is being planned; 'authorized' is approved for execution; 'completed' means the work is done; 'closed' means the work is done and the order is administratively closed.", enum_values = ["planned", "open", "authorized", "in_progress", "completed", "closed", "cancelled"] },
+  { name = "status_date", type = "datetime", optional = true, description = "Date on which the work order entered its current status." },
   { name = "priority", type = "enum", optional = true, description = "Priority level assigned to the work order.", enum_values = ["low", "medium", "high", "urgent"] },
   { name = "initiator", type = "string", optional = true, description = "Person or system that initiated the work order." },
   { name = "assigned_to", type = "string", optional = true, description = "Person, team, or department responsible for executing the work order." },
-  { name = "description", type = "string", optional = false, description = "Detailed description of the task or issue to be addressed." }
+  { name = "description", type = "string", optional = true, description = "Detailed description of the task or issue to be addressed." }
+]
+
+[node.work_task]
+bfo_category = "information_artifact"
+node_description = "Represents one task within a work order: a separately scheduled and reported step of the work, with its own dates and completion report. A work order owns its tasks via has_task. The equipment a task acts on is linked via performed_on; the raw equipment identifiers are also kept as properties so a task whose equipment cannot yet be resolved to an element_usage is not lost."
+node_properties = [
+  { name = "id", type = "string", optional = false, description = "Stable unique identifier for the task, normally the work order id plus the task number (e.g., '<work_order_id>-01')." },
+  { name = "task_number", type = "string", optional = false, description = "Task number within the work order as recorded in the source system (e.g., '01'). Stored as a string to keep leading zeros." },
+  { name = "title", type = "string", optional = true, description = "Short title of the task." },
+  { name = "start_time", type = "datetime", optional = true, description = "Start of the task. May carry a date only when the source records no time." },
+  { name = "complete_time", type = "datetime", optional = true, description = "Completion of the task. May carry a date only when the source records no time." },
+  { name = "report", type = "string", optional = true, description = "Narrative completion report or task description recorded for the task." },
+  { name = "unit", type = "string", optional = true, description = "Plant unit of the equipment as recorded on the task, when the source provides it. Needed to resolve equipment identifiers that repeat across units." },
+  { name = "system_code", type = "string", optional = true, description = "System code of the equipment as recorded on the task (matches element_usage.system_code)." },
+  { name = "equipment_type", type = "string", optional = true, description = "Equipment type code as recorded on the task (matches element_usage.equipment_type)." },
+  { name = "equipment_number", type = "string", optional = true, description = "Equipment number as recorded on the task (matches element_usage.equipment_number). Blank when the task applies to a system as a whole." }
 ]
 
 # ============================================================
@@ -37,6 +78,16 @@ to_entity = "element_usage"
 relation_description = "Indicates that the work order includes a reference to a specific time frame, such as scheduled start or end dates."
 from_entity = "work_order"
 to_entity = "temporal_entity"
+
+[relation.has_task]
+relation_description = "Connects a work order to one of its work tasks. Each task belongs to exactly one work order."
+from_entity = "work_order"
+to_entity = "work_task"
+
+[relation.performed_on]
+relation_description = "Indicates the installed plant element a work task acts on. Usually a component; a system-level element_usage when the task applies to a system as a whole. Tasks of one work order may act on different elements, so this is recorded per task; targets_element remains the order-level link."
+from_entity = "work_task"
+to_entity = "element_usage"
 
 [relation.follows_up]
 relation_description = "Indicates that the work order is a follow-up to a previous work order, forming a chain of related actions or investigations."
