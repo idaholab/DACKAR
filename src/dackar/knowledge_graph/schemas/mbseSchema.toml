@@ -24,6 +24,14 @@ version = "3.5"
 #              not yet installed) and "removed" (physically taken out of the
 #              plant). Existing values are unchanged.
 #
+# 5. [MEDIUM]  element_usage gains criticality, single_point_vulnerability and
+#              eq_status, attributes plant maintenance systems track per
+#              component.
+#
+# 6. [MEDIUM]  Added supports_usage (element_usage → element_usage) for support
+#              dependencies between systems or components, e.g. a service water
+#              system supplying bearing cooling to a pump.
+#
 # ============================================================
 # CHANGELOG v3.3 → v3.4
 # ============================================================
@@ -198,9 +206,12 @@ node_properties = [
   { name = "division",     type = "string", optional = true,  description = "Division, channel, or independence grouping associated with the usage under the plant's classification scheme (e.g., Division I, Division II, Class 1E Channel A)." },
   { name = "location",     type = "string", optional = true,  description = "Physical or logical location of the installed asset, such as building, room number, panel identifier, cabinet, elevation, or functional location in the plant layout." },
   { name = "source_model_id", type = "string", optional = true, description = "Identifier of the corresponding usage, part, or occurrence in the originating architecture model or imported source dataset." },
-  { name = "system_code",      type = "string", optional = true, description = "System code of the usage as recorded in the plant equipment database (often the system field of the equipment tag). Stored as a string even when numeric, since it is an identifier, not a quantity. May be finer-grained than, or a different numbering scheme from, the operational system the usage belongs to." },
+  { name = "system_code",      type = "string", optional = true, description = "System code of the usage as recorded in the plant equipment database (often the system field of the equipment tag). Stored as a string even when numeric, since it is an identifier, not a quantity. May be finer-grained than, or a different numbering scheme from, the operational system the usage belongs to. One system can span several codes (e.g., separate codes for its mechanical and its instrumentation and control equipment), so a system node is not keyed on a single code." },
   { name = "equipment_type",   type = "string", optional = true, description = "Equipment type code as recorded in the plant equipment database (e.g., a pump, valve, or breaker type code). Kept as the raw source code; the type-level classification is carried by the instance_of link to an element_definition and its domain_category." },
-  { name = "equipment_number", type = "string", optional = true, description = "Equipment number as recorded in the plant equipment database: the alphanumeric code identifying the component, typically the last field of the equipment tag." }
+  { name = "equipment_number", type = "string", optional = true, description = "Equipment number as recorded in the plant equipment database: the alphanumeric code identifying the component, typically the last field of the equipment tag." },
+  { name = "criticality",      type = "string", optional = true, description = "Component criticality as assigned under the plant's classification procedure. Free text because criticality schemes are plant-specific." },
+  { name = "single_point_vulnerability", type = "boolean", optional = true, description = "True if the component is a single point vulnerability: its failure alone causes a unit or station trip, derating, or loss of a critical function." },
+  { name = "eq_status",        type = "string", optional = true, description = "Environmental qualification (EQ) status of the component as recorded in the plant's EQ program." }
 ]
 
 [node.port]
@@ -1443,6 +1454,22 @@ one group.
 """
 from_entity = "element_usage"
 to_entity   = "functional_equipment_group"
+
+
+[relation.supports_usage]
+relation_description = """
+Records that one element usage supports another, so a failure of the
+supporting element can degrade the supported one.  Typical uses are support
+systems: a service water system supplying bearing cooling to a pump, an AC
+power distribution system feeding its motors, or instrument air supplying
+its valves.  This is a dependency, not composition or a flow connection.
+"""
+from_entity = "element_usage"
+to_entity   = "element_usage"
+relation_properties = [
+  { name = "support_type", type = "string", optional = true, description = "Kind of support provided, such as cooling water, AC power, instrument air, or lubrication." },
+  { name = "description",  type = "string", optional = true, description = "Narrative of what is supplied and to which parts of the supported element." }
+]
 
 
 # ============================================================

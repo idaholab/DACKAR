@@ -1,5 +1,30 @@
 title = "Failure Mode and Effects Analysis (FMEA) Graph Schema"
-version = "1.1"
+version = "1.2"
+
+# ============================================================
+# CHANGELOG v1.1 → v1.2
+# ============================================================
+#
+# Driven by a plant system monitoring plan whose failure modes and effects
+# section is paired with a performance monitoring table: one row per
+# degradation mechanism on specific equipment, giving the indicator, data
+# source, frequency, trending method, acceptance band and remedial action.
+#
+# 1. [HIGH]    `control` gains parameter, data_source, frequency,
+#              trending_method, acceptance_criteria and remedial_action, and
+#              two relations: detects_mechanism (control → degradation_mechanism)
+#              and applied_to_element (control → element_usage). A monitoring
+#              row is a detection control keyed on a degradation mechanism.
+# 2. [MEDIUM]  characterized_by gains source_item: the item number the source
+#              document gives the mechanism (e.g. '1.1'), which ties the failure
+#              mode section to the monitoring table.
+# 3. [MEDIUM]  Added fails_function (failure_mode → function_definition): the
+#              function a functional failure mode fails to perform.
+# 4. [MEDIUM]  Added defines_indicator (fmea_case → performance_indicator,
+#              equipmentOperationSchema) for system goals and health indicators.
+# 5. [LOW]     fmea_case gains document_number and revision.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -7,10 +32,12 @@ version = "1.1"
 
 [node.fmea_case]
 bfo_category = "information_artifact"
-node_description = "Represents a structured FMEA study or worksheet that analyzes potential failure modes for an item or function, assesses their effects and causes, evaluates risk (severity, occurrence, detection, RPN), and defines controls and recommended actions for mitigation."
+node_description = "Represents a structured FMEA study or worksheet that analyzes potential failure modes for an item or function, assesses their effects and causes, evaluates risk (severity, occurrence, detection, RPN), and defines controls and recommended actions for mitigation. Also used for the failure modes and effects content of a broader document, such as a system monitoring plan, which may carry no risk ratings."
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the FMEA case." },
   { name = "title", type = "string", optional = true, description = "Short title or name of the FMEA." },
+  { name = "document_number", type = "string", optional = true, description = "Controlled document number of the source document, when the FMEA is part of one." },
+  { name = "revision", type = "string", optional = true, description = "Revision of the source document (e.g., 'Rev. 2')." },
   { name = "scope", type = "string", optional = true, description = "Scope of the analysis, such as system, subsystem, component, or function." },
   { name = "created_on", type = "string", optional = false, description = "Timestamp when the FMEA case was created." },
   { name = "updated_on", type = "string", optional = true, description = "Timestamp of the latest update to the FMEA case." },
@@ -60,7 +87,13 @@ node_description = "Represents a control, existing or proposed, aimed at prevent
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the control." },
   { name = "control_type", type = "enum", optional = false, description = "Control type.", enum_values = ["prevention", "detection", "mitigation"] },
-  { name = "description", type = "string", optional = true, description = "Description of the control mechanism or activity." }
+  { name = "description", type = "string", optional = true, description = "Description of the control mechanism or activity." },
+  { name = "parameter", type = "string", optional = true, description = "Indicator or parameter observed by a detection control, such as bearing temperature, vibration, oil quality, or insulation resistance." },
+  { name = "data_source", type = "string", optional = true, description = "Where the indicator is collected from, such as a data historian, thermography or vibration routine, oil sample, field walkdown, or specific analog inputs or annunciators." },
+  { name = "frequency", type = "string", optional = true, description = "How often the control is performed or the data is reviewed (e.g., 'annually', 'every 26 weeks', 'quarterly or by exception')." },
+  { name = "trending_method", type = "string", optional = true, description = "How the collected data is evaluated, such as comparison over time or across units." },
+  { name = "acceptance_criteria", type = "string", optional = true, description = "Acceptance band or threshold, as stated in the source (e.g., '< 85 °C', '7 mm/s alert, 11 mm/s trip', or a reference to a procedure). Free text because sources mix values, units, and document references." },
+  { name = "remedial_action", type = "string", optional = true, description = "Action to take when the acceptance criteria are not met." }
 ]
 
 [node.risk_assessment]
@@ -166,5 +199,26 @@ relation_description = "Connects a failure mode to the degradation mechanism tha
 from_entity = "failure_mode"
 to_entity = "degradation_mechanism"
 relation_properties = [
-  { name = "is_primary", type = "boolean", optional = true, description = "Indicates whether this is the primary driving degradation mechanism for the failure mode." }
+  { name = "is_primary", type = "boolean", optional = true, description = "Indicates whether this is the primary driving degradation mechanism for the failure mode." },
+  { name = "source_item", type = "string", optional = true, description = "Item number the source document gives the mechanism under this failure mode (e.g., '1.1'). Kept on the relation because it is local to one document." }
 ]
+
+[relation.fails_function]
+relation_description = "Indicates the function a failure mode fails to perform. Functional failure modes are stated against a function and its performance criterion (e.g., failure to deliver rated flow and pressure)."
+from_entity = "failure_mode"
+to_entity = "function_definition"
+
+[relation.detects_mechanism]
+relation_description = "Indicates that a detection control monitors for a specific degradation mechanism, for example a bearing temperature trend that reveals bearing degradation."
+from_entity = "control"
+to_entity = "degradation_mechanism"
+
+[relation.applied_to_element]
+relation_description = "Indicates the installed plant element a control is applied to, such as the specific pumps and motors a monitoring task covers."
+from_entity = "control"
+to_entity = "element_usage"
+
+[relation.defines_indicator]
+relation_description = "Indicates that an FMEA case or the document containing it defines a performance indicator or goal, such as a system performance goal or a system health indicator."
+from_entity = "fmea_case"
+to_entity = "performance_indicator"
