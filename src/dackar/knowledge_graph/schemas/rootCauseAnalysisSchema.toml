@@ -1,5 +1,19 @@
 title = "Root Cause Analysis Schema"
-version = "1.2"
+version = "1.3"
+
+# ============================================================
+# CHANGELOG v1.2 → v1.3
+# ============================================================
+#
+# Driven by apparent cause evaluations recorded inside condition
+# reports, which carry an analysis method, discussion and conclusions, and
+# coded causes, but no separate start date or status.
+#
+# 1. [MEDIUM]  rca_case gains analysis_method, discussion and conclusions.
+# 2. [MEDIUM]  rca_case.start_date and rca_case.status are now optional.
+# 3. [MEDIUM]  causal_factor gains cause_code (raw plant cause code).
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -10,10 +24,13 @@ bfo_category = "information_artifact"
 node_description = "Represents a structured investigation into the root causes of an observed abnormal condition, failure, or event. It includes hypotheses, evidence, conclusions, and recommended actions."
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the RCA case." },
-  { name = "start_date", type = "string", optional = false, description = "Date the RCA investigation began." },
+  { name = "start_date", type = "string", optional = true, description = "Date the RCA investigation began." },
   { name = "end_date", type = "string", optional = true, description = "Date the RCA investigation concluded." },
-  { name = "status", type = "enum", optional = false, description = "Current status of the RCA case.", enum_values = ["open", "in_progress", "closed"] },
-  { name = "summary", type = "string", optional = true, description = "Brief summary of the RCA findings." }
+  { name = "status", type = "enum", optional = true, description = "Current status of the RCA case.", enum_values = ["open", "in_progress", "closed"] },
+  { name = "summary", type = "string", optional = true, description = "Brief summary of the RCA findings." },
+  { name = "analysis_method", type = "string", optional = true, description = "Evaluation method used, as named by the plant (e.g., an equipment apparent cause evaluation or a root cause evaluation)." },
+  { name = "discussion", type = "string", optional = true, description = "Discussion of facts: the narrative of what happened and the relevant background." },
+  { name = "conclusions", type = "string", optional = true, description = "Conclusions of the evaluation, including the causes found and the next corrective actions." }
 ]
 
 [node.causal_factor]
@@ -23,7 +40,8 @@ node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the causal factor." },
   { name = "factor_type", type = "enum", optional = false, description = "Type of causal factor.", enum_values = ["technical", "human", "organizational", "environmental", "unknown"] },
   { name = "description", type = "string", optional = false, description = "Detailed explanation of the factor." },
-  { name = "evidence", type = "string", optional = true, description = "Supporting evidence or observations." }
+  { name = "evidence", type = "string", optional = true, description = "Supporting evidence or observations." },
+  { name = "cause_code", type = "string", optional = true, description = "Cause code assigned under the plant's cause coding scheme (e.g., 'CC-12'). Kept as the raw plant code." }
 ]
 
 [node.corrective_action]
