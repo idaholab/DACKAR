@@ -1,0 +1,82 @@
+title = "Operator Shift Log Graph Schema"
+version = "1.0"
+
+# ============================================================
+# OVERVIEW
+# ============================================================
+#
+# Models operator shift log entries (e.g., a control room operator's
+# log): short, timestamped entries recorded against a system. In a plant
+# extract most entries record work protection (permits and tags applied,
+# issued, surrendered, terminated), equipment state changes (trip, shutdown,
+# start, returned to service, isolation, duty swap), or temporary
+# configuration changes, and cite equipment tags and work request, work order
+# or condition report numbers.
+#
+# Permits, tags and temporary configuration records share one document number
+# space in the source, so they are one node type,
+# work_control_record, with the raw plant record type kept as a code. The
+# entries that apply and remove a record bound the period during which the
+# equipment was under that control (e.g., isolated for maintenance).
+#
+# ============================================================
+# NODE ENTITIES
+# ============================================================
+
+[node.log_entry]
+bfo_category = "information_artifact"
+node_description = "Represents one entry in an operator shift log: a timestamped, usually short, free-text record of an operational action or observation, filed against a plant system."
+node_properties = [
+  { name = "id", type = "string", optional = false, description = "Stable unique identifier for the log entry." },
+  { name = "timestamp", type = "datetime", optional = false, description = "Date and time the entry was recorded." },
+  { name = "text", type = "string", optional = false, description = "Text of the entry as recorded." },
+  { name = "log_name", type = "string", optional = true, description = "Name of the log the entry belongs to, as recorded in the source (e.g., 'Unit 1 - Control Room')." },
+  { name = "system_code", type = "string", optional = true, description = "System code the entry is filed against (matches element_usage.system_code). Stored as a string even when numeric." },
+  { name = "facility", type = "string", optional = true, description = "Plant code of the facility, as recorded in the source." },
+  { name = "unit", type = "string", optional = true, description = "Plant unit of the log, as recorded in the source." },
+  { name = "entry_type", type = "enum", optional = true, description = "Primary kind of entry, assigned at extraction. An entry that both records a permit action and a state change is typed by its main purpose.", enum_values = ["work_protection", "state_change", "configuration_change", "work_request", "other"] }
+]
+
+[node.work_control_record]
+bfo_category = "information_artifact"
+node_description = "Represents a work control document referenced in operator logs: a work protection permit or tag, an operating order, or a temporary configuration record (e.g., a temporary setpoint change or an isolation). Its lifecycle (ordered, applied, issued, in effect, surrendered, terminated, removed) is recorded across several log entries via records_action."
+node_properties = [
+  { name = "id", type = "string", optional = false, description = "Stable unique identifier for the record, normally its document number in the source." },
+  { name = "record_type", type = "string", optional = true, description = "Record type code as written in the source (e.g., 'PERMIT-A', 'PERMIT-B', 'TAG', 'TEMP-CHANGE'). Kept as the raw plant code: type meanings are plant-specific." },
+  { name = "purpose", type = "string", optional = true, description = "What the record is for, when stated (e.g., 'isolate pump for seal replacement', 'raise vibration setpoints')." }
+]
+
+# ============================================================
+# RELATIONS
+# ============================================================
+
+[relation.refers_to_element]
+relation_description = "Indicates that a log entry refers to a specific installed plant element (a component, or a system-level element_usage), optionally recording the state the entry puts it in."
+from_entity = "log_entry"
+to_entity = "element_usage"
+relation_properties = [
+  { name = "equipment_state", type = "string", optional = true, description = "State of the element recorded by the entry, such as 'tripped', 'shut_down', 'started', 'in_service', 'out_of_service', 'isolated', or 'returned_to_service'." }
+]
+
+[relation.records_action]
+relation_description = "Indicates that a log entry records an action on a work control record, such as applying, issuing, surrendering, or terminating a permit."
+from_entity = "log_entry"
+to_entity = "work_control_record"
+relation_properties = [
+  { name = "action", type = "string", optional = true, description = "Action recorded, as written or normalized (e.g., 'ordered', 'applied', 'issued', 'in_effect', 'surrendered', 'terminated', 'removed')." }
+]
+
+[relation.controls_element]
+relation_description = "Indicates the installed plant element a work control record applies to, such as the pump isolated by a permit or the equipment whose setpoints a temporary configuration record changes."
+from_entity = "work_control_record"
+to_entity = "element_usage"
+
+[relation.references_work_order]
+relation_description = "Indicates that a log entry cites a work order (or the work request that leads to one)."
+from_entity = "log_entry"
+to_entity = "work_order"
+
+[relation.references_condition_report]
+relation_description = "Indicates that a log entry cites a condition report."
+from_entity = "log_entry"
+to_entity = "condition_report"
