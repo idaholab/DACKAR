@@ -15,10 +15,22 @@ Created on March, 2025
 # Use ":config initialNodeDisplay: 1000" to set the limit of nodes for display in Neo4j Browser
 
 
+import json
+import math
+import numbers
 import re
+from pathlib import Path
 from neo4j import GraphDatabase
 import logging
 logger = logging.getLogger(__name__)
+
+# Closed BFO category vocabulary: the meta-schema's bfo_category enum, read from
+# schemas/baseSchema.json so it keeps one source of truth. upsert_nodes_batch
+# uses it to remove a stale category label when a label's category changes.
+with open(Path(__file__).resolve().parent / "schemas" / "baseSchema.json", "r", encoding="utf-8") as _f:
+    _BFO_CATEGORIES = tuple(
+        json.load(_f)["properties"]["node"]["additionalProperties"]["properties"]["bfo_category"]["enum"]
+    )
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -347,9 +359,12 @@ class Py2Neo:
         When *bfo_categories* supplies a category for a label, that category is
         added as a **second Neo4j label** on the merged node (via ``SET``, not in
         the ``MERGE`` pattern), so cross-schema queries such as
-        ``MATCH (n:disposition)`` work without changing merge identity. A label
-        absent from the map (e.g. an external schema that omits ``bfo_category``)
-        is upserted exactly as before.
+        ``MATCH (n:disposition)`` work without changing merge identity. Any other
+        BFO category label on the node (the closed ``bfo_category`` enum in
+        ``schemas/baseSchema.json``) is removed in the same statement, so
+        re-ingesting after a label's declared category changes leaves only the
+        new one. A label absent from the map (e.g. an external schema that omits
+        ``bfo_category``) is upserted exactly as before.
 
         Args:
             nodes (Sequence[dict]): sequence of ``{"label": str, "attrs": dict}`` dicts.
@@ -375,6 +390,12 @@ class Py2Neo:
             category = bfo_categories.get(label)
             if category:
                 safe_category = _safe_token(category, "bfo_category")
+                # Drop any other category label left by an ingestion under an
+                # older schema version (e.g. causal_factor moved from
+                # disposition to process), never the node's own label.
+                stale = sorted(set(_BFO_CATEGORIES) - {safe_category, label})
+                if stale:
+                    query += " REMOVE n" + "".join(f":`{c}`" for c in stale)
                 query += f" SET n:`{safe_category}`"
             self.write(query, {"rows": rows}, db=db)
 
@@ -387,8 +408,10 @@ class Py2Neo:
             relation_bounds (dict): ``{rel_type: {prop: {"minimum"/"maximum": num}}}``.
 
         Raises:
-            ValueError: if a property value is below its ``minimum`` or above its
-                ``maximum``. ``None`` values and unbounded properties are skipped.
+            ValueError: if a property value is not a real number (a string, a
+                ``bool``, or NaN, none of which a range comparison can judge), or
+                is below its ``minimum`` or above its ``maximum``. ``None`` values
+                and unbounded properties are skipped.
         """
         bounds_for_type = relation_bounds.get(edge.get("type"))
         if not bounds_for_type:
@@ -398,6 +421,13 @@ class Py2Neo:
             value = attrs.get(prop)
             if value is None:
                 continue
+            # Reject before comparing: a string would raise an unrelated
+            # TypeError, and NaN compares False both ways so it would pass.
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or math.isnan(value):
+                raise ValueError(
+                    f"Relation {edge.get('type')!r} property {prop!r}={value!r} "
+                    f"is not a real number; cannot check declared bounds"
+                )
             lo = bounds.get("minimum")
             hi = bounds.get("maximum")
             if (lo is not None and value < lo) or (hi is not None and value > hi):
@@ -431,7 +461,8 @@ class Py2Neo:
                 (e.g. from :func:`build_relation_bounds_map`). Defaults to None (no range check).
 
         Raises:
-            ValueError: if an edge property value falls outside its declared bound.
+            ValueError: if a bounded edge property value is not a real number
+                (string, ``bool``, NaN) or falls outside its declared bound.
         """
         primary_keys = primary_keys or {}
         relation_bounds = relation_bounds or {}

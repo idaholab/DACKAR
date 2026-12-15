@@ -406,6 +406,40 @@ def test_upsert_nodes_batch_emits_second_label_only_when_tagged():
     assert "SET n:" not in by_label["widget"].replace("SET n += row", "")
 
 
+def test_upsert_nodes_batch_removes_stale_category_labels():
+    """A tagged label's write removes every other BFO category label before
+    setting the declared one, so a node ingested under an older category (e.g.
+    causal_factor: disposition -> process) keeps only the new label. The node's
+    own label is never removed, and an untagged label gets no REMOVE at all."""
+    from dackar.knowledge_graph.py2neo import Py2Neo
+
+    class _FakeNeo(Py2Neo):
+        def __init__(self):
+            self.queries = []
+
+        def write(self, query, parameters=None, db=None):
+            self.queries.append(query)
+
+    client = _FakeNeo()
+    client.upsert_nodes_batch(
+        [
+            {"label": "causal_factor", "attrs": {"id": "cf1"}},
+            {"label": "role", "attrs": {"id": "r1"}},  # label that is also a category name
+            {"label": "widget", "attrs": {"id": "w1"}},
+        ],
+        bfo_categories={"causal_factor": "process", "role": "material_entity"},
+    )
+    by_label = {q.split("`")[1]: q for q in client.queries}
+
+    q = by_label["causal_factor"]
+    removed = set(q.split(" REMOVE n:")[1].split(" SET ")[0].strip("`").split("`:`"))
+    assert removed == set(_allowed_bfo_categories()) - {"process"}
+    assert q.index(" REMOVE n:") < q.index("SET n:`process`")
+
+    assert "`role`" not in by_label["role"].split(" REMOVE n:")[1].split(" SET ")[0]
+    assert "REMOVE" not in by_label["widget"]
+
+
 def test_upsert_nodes_batch_rejects_unsafe_category():
     """A category that is not a safe Neo4j identifier is rejected (same guard the
     label/primary-key interpolation already uses), never interpolated raw."""
@@ -550,6 +584,16 @@ def test_upsert_edges_batch_rejects_out_of_range_value(bad):
     with pytest.raises(ValueError, match="outside declared bounds"):
         client.upsert_edges_batch([_edge(bad)], relation_bounds=_CONF_BOUNDS)
     assert client.writes == []  # nothing persisted (fail-fast, before write)
+
+
+@pytest.mark.parametrize("bad", ["high", float("nan"), True])
+def test_upsert_edges_batch_rejects_non_numeric_value(bad):
+    """A string (would raise TypeError), NaN (compares False both ways, so would
+    pass), or bool (an int subclass) is rejected with the documented ValueError."""
+    client = _bounds_client()
+    with pytest.raises(ValueError, match="not a real number"):
+        client.upsert_edges_batch([_edge(bad)], relation_bounds=_CONF_BOUNDS)
+    assert client.writes == []
 
 
 def test_upsert_edges_batch_skips_none_and_unbounded():

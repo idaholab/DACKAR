@@ -27,11 +27,13 @@ mapping reads from.
 Implemented: `require_bfo_categories(schema, allowed)` (in
 `kg_schema_builder_workflow`) asserts every node carries a `bfo_category` drawn
 from a given allowed set, raising with every offending node listed.
-`KGconstruction.loadPredefinedGraphSchemas` calls it after the curated set loads,
-with the allowed set read from `baseSchema.json`'s `bfo_category` enum (single
-source of truth). Curated-set-only — `baseSchema.json` keeps the field **optional**
-so external/experimental schemas may still omit it, and `importGraphSchema(s)` for
-partial/external sets is unaffected. The acceptance test
+`KGconstruction.importGraphSchemas` calls it on the candidate batch **before**
+committing (so a failure leaves the registry untouched), with the allowed set read
+from `baseSchema.json`'s `bfo_category` enum (single source of truth). It applies
+to every file `loadPredefinedGraphSchemas` loads, and to any `MANIFEST.toml`-listed
+curated file loaded through `importGraphSchema(s)` (MR#86 review). Curated-set-only
+— `baseSchema.json` keeps the field **optional** so external/experimental schemas
+may still omit it. The acceptance test
 `test_every_node_has_a_valid_bfo_category` remains as a DB-free gate.
 
 ## 3. Enforce numeric property bounds (`minimum`/`maximum`) at ingestion

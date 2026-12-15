@@ -1258,9 +1258,10 @@ def require_bfo_categories(
     The meta-schema keeps ``bfo_category`` optional so external or experimental
     schemas are not forced to carry it; this enforces the stronger contract for
     the **curated** set — every node present and drawn from the allowed
-    vocabulary. Intended to be called by
-    :meth:`KGconstruction.KG.loadPredefinedGraphSchemas` after the curated set
-    loads, not by the meta-schema (SCHEMA_FOLLOWUPS #2).
+    vocabulary. Called by :meth:`KGconstruction.KG.importGraphSchemas` on each
+    curated file of a batch before the batch is committed (so it also covers
+    :meth:`KGconstruction.KG.loadPredefinedGraphSchemas`), not by the
+    meta-schema (SCHEMA_FOLLOWUPS #2).
 
     Args:
         schema: A schema dict (or merged schema) with a ``"node"`` mapping.

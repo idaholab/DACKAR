@@ -10,12 +10,14 @@ Nodes:
   failure_mode      one per record (keyed by failure_mode_id; merged if duplicate)
   risk_assessment   one per record when at least one of severity/occurrence/detection
                     is present
-  effect            one per record when local_effect text is present
+  consequence       one per effect text present on the record (local_effect,
+                    system_effect, end_effect); FMEA effects are modeled as the
+                    shared hazopSchema ``consequence`` node (ontology-assessment A2)
 
 Edges:
   fmea_case    -[:IDENTIFIES_FAILURE_MODE]->  failure_mode
   failure_mode -[:HAS_RISK_ASSESSMENT]->      risk_assessment
-  failure_mode -[:LEADS_TO_EFFECT]->          effect
+  failure_mode -[:LEADS_TO_EFFECT]->          consequence
   failure_mode -[:APPLIES_TO]->               element_usage  (see below)
 
 Component-type resolution (APPLIES_TO edges)
@@ -36,9 +38,13 @@ addressed when MBSE entities are loaded.
 
 CLI usage
 ─────────
+``hazopSchema.toml`` must be among the schemas: it defines the ``consequence``
+node that ``leads_to_effect`` points at.
+
   python -m dackar.knowledge_graph.kg_ingest_fmea_workflow \\
       --schema src/dackar/knowledge_graph/schemas/fmeaSchema.toml \\
       --schema src/dackar/knowledge_graph/schemas/mbseSchema.toml \\
+      --schema src/dackar/knowledge_graph/schemas/hazopSchema.toml \\
       --neo4j-uri bolt://localhost:7687 \\
       --neo4j-user neo4j --neo4j-pass secret \\
       fmea_pump.xlsx fmea_valve.xlsx
@@ -199,7 +205,7 @@ def build_fmea_graph(
     """Build a Neo4j graph batch from parsed FMEA records.
 
     Creates ``fmea_case``, ``failure_mode``, ``risk_assessment``, and
-    ``effect`` nodes with their connecting edges.  When *client* is supplied,
+    ``consequence`` nodes with their connecting edges.  When *client* is supplied,
     ``APPLIES_TO`` edges to ``element_usage`` nodes are also created after
     resolving ``component_type`` against the live KG (mbseSchema v3.1).
 
@@ -312,13 +318,13 @@ def build_fmea_graph(
             )
             g.add_edge(fm_id, ra_id, "has_risk_assessment", allow_untyped=True)
 
-        # ── effect node ───────────────────────────────────────────────────
+        # ── effect → consequence node (A2: effect unified into consequence)
         local_effect = rec.get("local_effect")
         if local_effect:
             effect_id = f"EFF:{fm_id}"
             g.add_node(
                 effect_id,
-                "effect",
+                "consequence",
                 {
                     "level": "local",
                     "description": local_effect,
@@ -330,9 +336,9 @@ def build_fmea_graph(
             effect_id = f"EFFSYS:{fm_id}"
             g.add_node(
                 effect_id,
-                "effect",
+                "consequence",
                 {
-                    "level": "system",
+                    "level": "next_higher",
                     "description": system_effect,
                 },
             )
@@ -342,9 +348,9 @@ def build_fmea_graph(
             effect_id = f"EFFEND:{fm_id}"
             g.add_node(
                 effect_id,
-                "effect",
+                "consequence",
                 {
-                    "level": "end",
+                    "level": "end_effect",
                     "description": end_effect,
                 },
             )

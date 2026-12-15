@@ -116,6 +116,62 @@ def test_predefined_load_is_idempotent():
     assert set(kg.graphSchemas) == first
 
 
+def test_predefined_load_bfo_failure_leaves_previous_registry(tmp_path):
+    """A curated load that fails the bfo_category check must leave the previous
+    good registry in place, not the rejected candidate (PR #86 review)."""
+    tag_a = '[node.a_node]\nbfo_category = "material_entity"'
+    tag_b = '[node.b_node]\nbfo_category = "material_entity"'
+    good = {
+        "A": _write(tmp_path, "A", _A.replace("[node.a_node]", tag_a)),
+        "B": _write(tmp_path, "B", _B.replace("[node.b_node]", tag_b)),
+    }
+    kg = _bare_kg()
+    kg.predefinedGraphSchemas = good
+    kg.loadPredefinedGraphSchemas()
+    before = kg.graphSchemas
+
+    untagged_dir = tmp_path / "untagged"
+    untagged_dir.mkdir()
+    kg.predefinedGraphSchemas = {
+        "A": _write(untagged_dir, "A", _A),  # a_node has no bfo_category
+        "B": good["B"],
+    }
+    with pytest.raises(ValueError, match="bfo_category"):
+        kg.loadPredefinedGraphSchemas()
+    assert kg.graphSchemas is before
+    assert kg.graphSchemas["A"]["node"]["a_node"]["bfo_category"] == "material_entity"
+
+
+@pytest.mark.parametrize("via", ["importGraphSchema", "importGraphSchemas"])
+def test_low_level_import_enforces_bfo_on_manifest_listed_file(monkeypatch, via):
+    """A curated (MANIFEST.toml-listed) file loaded through the lower-level API
+    is still held to the bfo_category contract, and nothing is committed on
+    failure (PR #86 review). Simulated by stripping a tag after parsing."""
+    kg = _bare_kg()
+    path = str(SCHEMA_DIR / "fmeaSchema.toml")
+    real = kg._loadAndValidateSchemaFile
+
+    def _stripped(p):
+        doc = real(p)
+        next(iter(doc["node"].values())).pop("bfo_category")
+        return doc
+
+    monkeypatch.setattr(kg, "_loadAndValidateSchemaFile", _stripped)
+    with pytest.raises(ValueError, match="bfo_category"):
+        if via == "importGraphSchema":
+            kg.importGraphSchema("fmeaSchema", path)
+        else:
+            kg.importGraphSchemas({"fmeaSchema": path}, crossCheck=False)
+    assert kg.graphSchemas == {}
+
+
+def test_low_level_import_allows_untagged_external_file(tmp_path):
+    """A file outside the curated set may still omit bfo_category."""
+    kg = _bare_kg()
+    kg.importGraphSchema("A", _write(tmp_path, "A", _A))  # a_node is untagged
+    assert "A" in kg.graphSchemas
+
+
 def test_single_import_still_rejects_duplicate_name(tmp_path):
     kg = _bare_kg()
     path = _write(tmp_path, "A", _A)
