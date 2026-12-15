@@ -18,9 +18,9 @@ Edges:
   fmea_case    -[:IDENTIFIES_FAILURE_MODE]->  failure_mode
   failure_mode -[:HAS_RISK_ASSESSMENT]->      risk_assessment
   failure_mode -[:LEADS_TO_EFFECT]->          consequence
-  failure_mode -[:APPLIES_TO]->               element_usage  (see below)
+  element_usage -[:SUBJECT_TO]->              failure_mode   (see below)
 
-Component-type resolution (APPLIES_TO edges)
+Component-type resolution (SUBJECT_TO edges)
 ─────────────────────────────────────────────
 FMEA data is class-level: a row for "centrifugal_pump / seal degradation"
 applies to *every* centrifugal pump in the plant.  During ingestion the
@@ -31,7 +31,8 @@ querying the live KG (mbseSchema v3.1):
   WHERE toLower(def.domain_category) = toLower($component_type)
   RETURN c.id AS component_id
 
-An ``APPLIES_TO`` edge is created for each matched element_usage.  If no
+A ``subject_to`` edge (element_usage to failure_mode, as declared in
+fmeaSchema.toml) is created for each matched element_usage.  If no
 usages are found for a type the failure_mode node is still written (with the
 ``component_type`` property set) and a warning is logged so the gap can be
 addressed when MBSE entities are loaded.
@@ -145,7 +146,7 @@ def _resolve_component_type(
     if not ids:
         LOGGER.warning(
             "No element_usage nodes found for component_type '%s'. "
-            "APPLIES_TO edges will be omitted; ensure MBSE entities are loaded first.",
+            "subject_to edges will be omitted; ensure MBSE entities are loaded first.",
             component_type,
         )
 
@@ -206,14 +207,14 @@ def build_fmea_graph(
 
     Creates ``fmea_case``, ``failure_mode``, ``risk_assessment``, and
     ``consequence`` nodes with their connecting edges.  When *client* is supplied,
-    ``APPLIES_TO`` edges to ``element_usage`` nodes are also created after
+    ``subject_to`` edges from ``element_usage`` nodes are also created after
     resolving ``component_type`` against the live KG (mbseSchema v3.1).
 
     Args:
         schema_paths: One or more paths to TOML schema files.
         fmea_records: Output of :func:`fmeaParser.parse_fmea_file`.
         client: Optional live :class:`Py2Neo` connection used to resolve
-            component types to element_usage IDs.  When ``None``, APPLIES_TO
+            component types to element_usage IDs.  When ``None``, subject_to
             edges are omitted.
         database: Neo4j target database; ``None`` uses the driver default.
 
@@ -356,7 +357,7 @@ def build_fmea_graph(
             )
             g.add_edge(fm_id, effect_id, "leads_to_effect", allow_untyped=True)
 
-        # ── APPLIES_TO → element_usage nodes ──────────────────────────────
+        # ── element_usage subject_to failure_mode ─────────────────────────
         if client is not None and component_type:
             mbse_ids = _resolve_component_type(
                 client, component_type, database, component_type_cache
@@ -369,10 +370,13 @@ def build_fmea_graph(
                 if mbse_id not in g.nodes:
                     g.add_node(mbse_id, "element_usage", {"id": mbse_id})
                 try:
-                    g.add_edge(fm_id, mbse_id, "applies_to", allow_untyped=False)
+                    # fmeaSchema declares subject_to (element_usage to
+                    # failure_mode); the former undeclared "applies_to" was
+                    # rejected here for every record, so no link was written.
+                    g.add_edge(mbse_id, fm_id, "subject_to", allow_untyped=False)
                 except ValueError as exc:
                     # Schema endpoint mismatch — log and continue.
-                    LOGGER.warning("applies_to edge skipped for %s → %s: %s", fm_id, mbse_id, exc)
+                    LOGGER.warning("subject_to edge skipped for %s → %s: %s", mbse_id, fm_id, exc)
 
     # Provenance summary node for governance/readiness checks.
     ingestion_quality = _extract_fmea_ingestion_quality(fmea_records)

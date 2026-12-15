@@ -1,5 +1,21 @@
 title = "Monitoring System Graph Schema"
-version = "1.0"
+version = "1.1"
+
+# ============================================================
+# CHANGELOG v1.0 → v1.1
+# ============================================================
+#
+# 1. [HIGH]    Added indicates_failure_mode (monitored_variable → failure_mode)
+#              and indicates_mechanism (monitored_variable →
+#              degradation_mechanism): which failure modes and degradation
+#              mechanisms a monitored variable can reveal. Before, the only path
+#              was indirect (variable monitors a component that is subject to a
+#              failure mode).
+# 2. [MEDIUM]  Added uses_variable (control → monitored_variable): the variable a
+#              detection control observes, so a monitoring-plan row links to the
+#              actual sensor or historian tag instead of naming it only as text.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -25,3 +41,18 @@ node_properties = [
 relation_description = "Defines a semantic relationship in which a monitoring variable is associated with the performance monitoring of a specific installed plant element. This relation captures the functional linkage between sensor-derived data and the operational behavior of the asset, enabling performance assessment, anomaly detection, and predictive maintenance. It supports traceability between real-time or historical measurements and the physical entities they characterize within the system model."
 from_entity = "monitored_variable"
 to_entity = "element_usage"
+
+[relation.indicates_failure_mode]
+relation_description = "Indicates that a monitored variable can reveal a specific failure mode: a change in the variable is a symptom of that failure mode (e.g., discharge pressure for loss of pump flow). Combined with detected_by, links an anomaly on the variable to candidate failure modes."
+from_entity = "monitored_variable"
+to_entity = "failure_mode"
+
+[relation.indicates_mechanism]
+relation_description = "Indicates that a monitored variable can reveal a specific degradation mechanism before it leads to failure (e.g., bearing temperature or vibration for bearing degradation)."
+from_entity = "monitored_variable"
+to_entity = "degradation_mechanism"
+
+[relation.uses_variable]
+relation_description = "Indicates the monitored variable a detection control observes, such as the sensor or historian tag behind a monitoring-plan row. The control carries the acceptance criteria and the mechanism it watches for (detects_mechanism)."
+from_entity = "control"
+to_entity = "monitored_variable"
