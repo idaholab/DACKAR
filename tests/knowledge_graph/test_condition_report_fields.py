@@ -38,7 +38,7 @@ def test_condition_report_properties(merged):
     assert props["date"]["optional"] is False  # report date stays required
     for name in ("title", "description", "action_taken", "recommended_resolution",
                  "discovery_date", "event_date", "equipment_failure",
-                 "significance_level", "facility", "unit"):
+                 "significance_level", "facility_code", "plant_unit"):
         assert props[name]["optional"] is True, name
     assert props["discovery_date"]["type"] == props["event_date"]["type"] == "datetime"
     assert props["equipment_failure"]["type"] == "boolean"
@@ -65,7 +65,7 @@ def test_evaluated_condition_report_builds_through_graph_batch(merged):
     g.add_node("CR:CR-0002", "condition_report", {
         "date": "2020-03-12", "event_date": "2020-03-10", "discovery_date": "2020-03-11",
         "title": "Pump manually shut down after bearing alarm",
-        "equipment_failure": True, "significance_level": "L2", "facility": "FAC1", "unit": "2",
+        "equipment_failure": True, "significance_level": "L2", "facility_code": "FAC1", "plant_unit": "2",
     })
     g.add_node("CR:CR-0001", "condition_report", {"date": "2018-06-04"})
     g.add_node("FAC1:2-SYS1-P2", "element_usage", {"name": "Pump 2"})

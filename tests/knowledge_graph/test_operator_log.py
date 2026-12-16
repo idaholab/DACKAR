@@ -61,7 +61,7 @@ def test_log_entries_build_through_graph_batch(merged):
     g.add_node("WCR:1001", "work_control_record", {"record_type": "PERMIT-A", "purpose": "repair screen door"})
     g.add_node("WCR:1002", "work_control_record", {"record_type": "TEMP-CHANGE", "purpose": "raise vibration setpoints"})
     g.add_node("WO:0042", "work_order", {"status": "closed"})
-    common = {"log_name": "Unit 1 - Control Room", "unit": "1"}
+    common = {"log_name": "Unit 1 - Control Room", "plant_unit": "1"}
     g.add_node("LOG:1", "log_entry", {**common, "timestamp": "2020-02-03T08:15:00", "system_code": "SYS3",
                                       "text": "PERMIT-A 1001 on 1-SYS3-SC1 issued", "entry_type": "work_protection"})
     g.add_node("LOG:2", "log_entry", {**common, "timestamp": "2020-02-03T15:40:00", "system_code": "SYS3",

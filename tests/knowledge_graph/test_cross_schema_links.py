@@ -80,6 +80,15 @@ def test_anomaly_reaches_failure_mode_and_mechanism(merged):
     assert out[("WO:0042", "targets_element")] == {component}
 
 
+@pytest.mark.parametrize("label", ["condition_report", "log_entry", "work_task"])
+def test_plant_unit_is_not_named_unit(merged, label):
+    """'unit' means a unit of measure elsewhere in the set, and a plant unit is
+    its own node, so record-level plant-unit fields are named plant_unit."""
+    names = {p["name"] for p in merged["node"][label]["node_properties"]}
+    assert "plant_unit" in names and "unit" not in names
+    assert "facility" not in names
+
+
 def test_indicates_mechanism_rejects_failure_mode_target(merged):
     g = GraphBatch(merged)
     g.add_node("MV:x", "monitored_variable")
