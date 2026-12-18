@@ -220,3 +220,94 @@ def test_chroma_get_handles_more_ids_than_one_query_allows(tmp_path):
     ids = [f"t{i}" for i in range(20)]
     c.upsert(ids, ids, [{"label": "x"}] * 20, [[1.0, float(i)] for i in range(20)])
     assert set(c.get(ids + ["missing"])) == set(ids)
+
+
+# ------------------------------------------------------------------ stale references and read-only reads
+
+def test_rerun_that_drops_an_edge_also_drops_its_content_ref(plat):
+    # the no-drift rule: when a rerun removes an edge, the source's content entry loses the target id
+    plat.persist_many("log_entry", entries(), ingest_envelope("r1"))
+    env = _equipment(plat)
+    plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                          [("p:operator_log:0", "e:P-1"), ("p:operator_log:2", "e:F-2")], env,
+                          content_ref={"p:operator_log:0": "h1", "p:operator_log:2": "h2"})
+    assert plat.content.rows["h2"]["meta"]["ref_mentions_equipment"] == "e:F-2"
+    out = plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                                [("p:operator_log:0", "e:P-1")], env, content_ref={"p:operator_log:0": "h1"})
+    assert out["replaced"] == 1
+    assert ("mentions_equipment", "p:operator_log:2", "e:F-2") not in plat.graph.edges
+    assert plat.content.rows["h2"]["meta"]["ref_mentions_equipment"] == ""          # stores agree again
+    assert plat.content.rows["h1"]["meta"]["ref_mentions_equipment"] == "e:P-1"
+
+
+def test_shared_text_keeps_a_ref_another_record_still_backs(plat):
+    # records 0 and 1 share text h1: dropping record 1's edge must not drop P-1 from h1
+    plat.persist_many("log_entry", entries(), ingest_envelope("r1"))
+    env = _equipment(plat)
+    both = {"p:operator_log:0": "h1", "p:operator_log:1": "h1"}
+    plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                          [("p:operator_log:0", "e:P-1"), ("p:operator_log:1", "e:P-1"),
+                           ("p:operator_log:1", "e:F-2")], env, content_ref=both)
+    assert plat.content.rows["h1"]["meta"]["ref_mentions_equipment"] == "e:P-1|e:F-2"
+    plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                          [("p:operator_log:0", "e:P-1")], env, content_ref={"p:operator_log:0": "h1"})
+    assert plat.content.rows["h1"]["meta"]["ref_mentions_equipment"] == "e:P-1"     # F-2 gone, P-1 kept
+
+
+def test_ref_cleanup_survives_a_failure_and_is_finished_by_replay(plat):
+    plat.persist_many("log_entry", entries(), ingest_envelope("r1"))
+    env = _equipment(plat)
+    plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                          [("p:operator_log:0", "e:P-1"), ("p:operator_log:2", "e:F-2")], env,
+                          content_ref={"p:operator_log:0": "h1", "p:operator_log:2": "h2"})
+    plat.graph.fail_next = 1                       # the rerun's graph write fails after its delete
+    with pytest.raises(ConnectionError):
+        plat.assert_relations("mentions_equipment", "log_entry", "provisional_equipment",
+                              [("p:operator_log:0", "e:P-1")], env, content_ref={"p:operator_log:0": "h1"})
+    assert plat.content.rows["h2"]["meta"]["ref_mentions_equipment"] == "e:F-2"    # not yet cleaned
+    assert plat.replay()["assert_relation"] == 1
+    assert plat.content.rows["h2"]["meta"]["ref_mentions_equipment"] == ""          # the journal kept h2
+    assert plat.journal.stats()["pending"] == 0
+
+
+def test_graph_query_refuses_writes(plat):
+    for q in ("MATCH (n) DETACH DELETE n", "MATCH (n) SET n.x = 1", "CREATE (n:x)",
+              "MERGE (n {id: 1})", "MATCH (n) REMOVE n.x"):
+        with pytest.raises(GateError, match="read-only"):
+            plat.graph_query(q)
+    # a read gets past the guard to the store (the in-memory stand-in has no Cypher)
+    with pytest.raises(NotImplementedError):
+        plat.graph_query("MATCH (n) WHERE n.text = 'SET point' RETURN n")
+
+
+def test_neo4j_reads_run_in_a_read_transaction():
+    from neo4j import READ_ACCESS
+    from dackar.knowledge_platform.protocol.stores import Neo4jGraph
+
+    seen = {}
+
+    class _Tx:
+        def run(self, cypher, params):
+            seen["cypher"] = cypher
+            return iter([{"n": 1}])
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute_read(self, fn):
+            seen["read_tx"] = True
+            return fn(_Tx())
+
+    class _Driver:
+        def session(self, database=None, default_access_mode=None):
+            seen["mode"] = default_access_mode
+            return _Session()
+
+    g = Neo4jGraph.__new__(Neo4jGraph)          # no connection: the read driver is a stand-in
+    g.db, g._reader = None, _Driver()
+    assert g.read("MATCH (n) RETURN count(n) AS n") == [{"n": 1}]
+    assert seen == {"mode": READ_ACCESS, "read_tx": True, "cypher": "MATCH (n) RETURN count(n) AS n"}

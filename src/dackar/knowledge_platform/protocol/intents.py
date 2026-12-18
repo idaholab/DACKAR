@@ -9,10 +9,12 @@ Writes:
   ``derived_id``) use it too.
 - ``assert_relations(relation, from_label, to_label, pairs, envelope)``: relations between concepts
   that already exist. A rerun of the same producer replaces its earlier edges of that relation.
-  Fans out to the content store: each source record's content entry gains the target id.
+  Fans out to the content store: each source record's content entry gains the target id, and loses
+  the ids the rerun dropped (so the content store keeps agreeing with the graph).
 - ``save_artifact(name, payload)``: a run output, to the artifact folder only (no journal).
 
-Reads: ``retrieve(vector, top_k, where)`` (content store) and ``graph_query(cypher, params)``.
+Reads: ``retrieve(vector, top_k, where)`` (content store) and ``graph_query(cypher, params)``
+(read-only: a query that would write is refused, and Neo4j runs it in a read transaction).
 
 The gate (every write): the label and relation are declared in the schemas (DACKAR's curated set
 plus the platform proposal), the relation's endpoints match a declared pair, required node
@@ -26,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -77,6 +80,12 @@ class GateError(ValueError):
     """
     A write the gate refused. Nothing was written to any store.
     """
+
+
+# Cypher clauses that write. ``graph_query`` refuses a query that uses one (after removing string
+# literals, quoted names and comments); Neo4j also runs every ``graph_query`` in a read transaction.
+_WRITE_CLAUSE = re.compile(r"\b(?:CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|FOREACH|LOAD\s+CSV)\b", re.I)
+_NOT_CODE = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`[^`]*`|//[^\n]*|/\*.*?\*/", re.S)
 
 
 def load_schema(extra: Sequence[str | Path] = (PLATFORM_SCHEMA,)) -> Dict[str, Any]:
@@ -377,7 +386,8 @@ class Platform:
 
     def assert_relations(self, relation: str, from_label: str, to_label: str,
                          pairs: Sequence[Tuple[str, str]] | Sequence[Tuple[str, str, Dict[str, Any]]],
-                         envelope: Envelope, content_ref: Optional[Dict[str, str]] = None) -> Dict[str, int]:
+                         envelope: Envelope, content_ref: Optional[Dict[str, str]] = None,
+                         hash_field: str = "text_hash") -> Dict[str, int]:
         """
         Write relations between existing concepts; replace this producer's earlier edges.
 
@@ -392,7 +402,11 @@ class Platform:
             envelope: Envelope, who wrote the edges, in which run and how
             content_ref: Dict[str, str], optional, ``{from_id: text_hash}``, so each source's content
                 entry gains the target id under ``ref_<relation>`` (the no-drift rule: the content
-                store agrees with the graph). Omit for relations whose source has no text.
+                store agrees with the graph). The entries of the sources whose edges this rerun
+                drops lose the ids no longer backed by any edge. Omit for relations whose source
+                has no text.
+            hash_field: str, optional, the source node property holding the text hash, used to find
+                the content entries of dropped edges (default ``text_hash``)
 
         Returns:
             counts: dict, ``edges`` (edges written) and ``replaced`` (earlier edges deleted)
@@ -405,9 +419,17 @@ class Platform:
             hashes = [content_ref.get(f) for f, _, _ in norm]
             ref = {"ids": [h for h in hashes if h], "key": f"ref_{relation}",
                    "values": [t for (f, t, _), h in zip(norm, hashes) if h]}
+        # Content entries whose references may shrink: the sources of the edges this rerun drops.
+        # Found before the write and kept in the journal entry, so a replay still knows them.
+        prune = None
+        if content_ref is not None:
+            stale = self.graph.stale_sources(relation, envelope.producer, [(f, t) for f, t, _ in norm],
+                                             from_label, hash_field)
+            if stale:
+                prune = {"key": f"ref_{relation}", "field": hash_field, "ids": stale}
         payload = {"relation": relation, "from_label": from_label, "to_label": to_label, "rows": rows,
-                   "producer": envelope.producer, "ref": ref}
-        stores = ["graph"] + (["content"] if ref and ref["ids"] else [])
+                   "producer": envelope.producer, "ref": ref, "prune": prune}
+        stores = ["graph"] + (["content"] if (ref and ref["ids"]) or prune else [])
         entry = self.journal.begin("assert_relation", stores, payload)
         replaced = self._apply_relations(entry, payload, stores)
         return {"edges": len(rows), "replaced": replaced}
@@ -418,12 +440,14 @@ class Platform:
 
         In the graph, the producer's earlier edges of this relation that are not in the batch are
         deleted, then the batch is upserted in chunks of ``batch_size``. In the content store, the
-        target ids are added to the source entries' reference field.
+        target ids are added to the source entries' reference field, then the entries listed under
+        ``prune`` keep only the ids the graph still backs (read from the graph after its write).
 
         Args:
             entry: str, the journal entry id
-            payload: dict, ``relation``, ``from_label``, ``to_label``, ``rows``, ``producer`` and
-                ``ref`` (``ids``, ``key``, ``values``, or None)
+            payload: dict, ``relation``, ``from_label``, ``to_label``, ``rows``, ``producer``,
+                ``ref`` (``ids``, ``key``, ``values``, or None) and ``prune`` (``key``, ``field``,
+                ``ids``, or None; absent in entries written before it existed)
             stores: list, the stores to write: ``graph``, ``content`` or both
 
         Returns:
@@ -439,7 +463,13 @@ class Platform:
             self.journal.done(entry, "graph")
         if "content" in stores:
             r = payload["ref"]
-            self.content.add_refs(r["ids"], r["key"], r["values"])
+            if r and r["ids"]:
+                self.content.add_refs(r["ids"], r["key"], r["values"])
+            p = payload.get("prune")
+            if p:
+                live = self.graph.targets_by_source(payload["relation"], payload["from_label"],
+                                                    p["field"], p["ids"])
+                self.content.retain_refs(p["ids"], p["key"], live)
             self.journal.done(entry, "content")
         return replaced
 
@@ -506,7 +536,11 @@ class Platform:
 
     def graph_query(self, cypher: str, params: Optional[Dict[str, Any]] = None):
         """
-        Run a Cypher query on the graph store.
+        Run a read-only Cypher query on the graph store.
+
+        Writes go through the write intents (gated and journaled), never here: a query that uses a
+        writing clause (``CREATE``, ``MERGE``, ``SET``, ``DELETE``, ``REMOVE``, ...) is refused, and
+        Neo4j runs the query in a read transaction, which rejects any write it still contains.
 
         Args:
             cypher: str, the Cypher query
@@ -514,5 +548,11 @@ class Platform:
 
         Returns:
             records: list, the query's result records
+
+        Raises:
+            GateError: if the query uses a writing clause
         """
-        return self.graph.query(cypher, params)
+        m = _WRITE_CLAUSE.search(_NOT_CODE.sub(" ", cypher))
+        if m:
+            raise GateError(f"graph_query is read-only; '{m.group(0).upper()}' writes. Use the write intents.")
+        return self.graph.read(cypher, params)

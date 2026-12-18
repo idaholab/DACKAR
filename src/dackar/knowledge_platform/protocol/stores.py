@@ -130,6 +130,50 @@ class InMemoryGraph:
             del self.edges[k]
         return len(gone)
 
+    def stale_sources(self, rel: str, producer: str, keep: Iterable[tuple], from_label: str,
+                      field: str) -> List[Any]:
+        """
+        The ``field`` values on the sources of the edges ``delete_edges_by_producer`` would delete.
+
+        Args:
+            rel: str, the relation type
+            producer: str, the producer whose edges would be deleted (``prov_producer``)
+            keep: Iterable[tuple], ``(from_id, to_id)`` pairs that would be kept
+            from_label: str, the node type of the sources
+            field: str, the source property to return, e.g. ``text_hash``
+
+        Returns:
+            values: list, the distinct non-empty values, sorted
+        """
+        keep = set(keep)
+        nodes = self.nodes.get(from_label, {})
+        vals = {nodes.get(k[1], {}).get(field) for k, v in self.edges.items()
+                if k[0] == rel and v.get("prov_producer") == producer and (k[1], k[2]) not in keep}
+        return sorted(v for v in vals if v)
+
+    def targets_by_source(self, rel: str, from_label: str, field: str,
+                          values: Sequence[Any]) -> Dict[Any, List[str]]:
+        """
+        The targets of a relation, grouped by a property of the sources.
+
+        Args:
+            rel: str, the relation type
+            from_label: str, the node type of the sources
+            field: str, the source property to group by, e.g. ``text_hash``
+            values: Sequence, the property values to look up
+
+        Returns:
+            targets: dict, value to the sorted target ids of the edges whose source has that value
+                (values with no edge are absent)
+        """
+        want, nodes, out = set(values), self.nodes.get(from_label, {}), {}
+        for (r, f, t) in self.edges:
+            if r == rel:
+                v = nodes.get(f, {}).get(field)
+                if v in want:
+                    out.setdefault(v, set()).add(t)
+        return {v: sorted(ts) for v, ts in out.items()}
+
     def exists(self, label: str, ids: Sequence[str]) -> set:
         """
         The ids that already exist as nodes of a type.
@@ -171,6 +215,19 @@ class InMemoryGraph:
         """
         raise NotImplementedError("graph_query needs Neo4j; the in-memory stand-in has no Cypher")
 
+    def read(self, cypher: str, params: Optional[Dict[str, Any]] = None):
+        """
+        Not available: the in-memory stand-in has no Cypher.
+
+        Args:
+            cypher: str, the Cypher query
+            params: dict, optional, the query parameters
+
+        Raises:
+            NotImplementedError: always
+        """
+        raise NotImplementedError("graph_query needs Neo4j; the in-memory stand-in has no Cypher")
+
 
 class Neo4jGraph:
     """
@@ -192,6 +249,8 @@ class Neo4jGraph:
         from dackar.knowledge_graph.py2neo import Py2Neo
         self.client = Py2Neo(uri, user, password)
         self.db = database
+        self._auth = (uri, user, password)      # for the read-only driver, opened on first read
+        self._reader = None
         self.pk = primary_keys or {}
 
     def close(self):
@@ -199,6 +258,9 @@ class Neo4jGraph:
         Close the connection to Neo4j.
         """
         self.client.close()
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
 
     def apply_constraints(self, schema: Dict[str, Any]) -> int:
         """
@@ -272,6 +334,58 @@ class Neo4jGraph:
             {"p": producer, "keep": keep}, db=self.db)
         return int(res[0]["n"]) if res else 0
 
+    def stale_sources(self, rel: str, producer: str, keep: Iterable[tuple], from_label: str,
+                      field: str) -> List[Any]:
+        """
+        The ``field`` values on the sources of the edges ``delete_edges_by_producer`` would delete.
+
+        Args:
+            rel: str, the relation type
+            producer: str, the producer whose edges would be deleted (``prov_producer``)
+            keep: Iterable[tuple], ``(from_id, to_id)`` pairs that would be kept
+            from_label: str, the node type of the sources
+            field: str, the source property to return, e.g. ``text_hash``
+
+        Returns:
+            values: list, the distinct non-empty values, sorted
+        """
+        from dackar.knowledge_graph.py2neo import _safe_token
+        rel = _safe_token(rel, "relationship type")
+        lab = _safe_token(from_label, "label")
+        fld = _safe_token(field, "property")
+        keep = [{"f": f, "t": t} for f, t in keep]
+        res = self.client.query(
+            f"MATCH (a:`{lab}`)-[r:`{rel}`]->(b) WHERE r.prov_producer = $p "
+            f"AND NOT {{f: a.id, t: b.id}} IN $keep AND a.`{fld}` IS NOT NULL "
+            f"RETURN DISTINCT a.`{fld}` AS v",
+            {"p": producer, "keep": keep}, db=self.db)
+        return sorted(r["v"] for r in res)
+
+    def targets_by_source(self, rel: str, from_label: str, field: str,
+                          values: Sequence[Any]) -> Dict[Any, List[str]]:
+        """
+        The targets of a relation, grouped by a property of the sources.
+
+        Args:
+            rel: str, the relation type
+            from_label: str, the node type of the sources
+            field: str, the source property to group by, e.g. ``text_hash``
+            values: Sequence, the property values to look up
+
+        Returns:
+            targets: dict, value to the sorted target ids of the edges whose source has that value
+                (values with no edge are absent)
+        """
+        from dackar.knowledge_graph.py2neo import _safe_token
+        rel = _safe_token(rel, "relationship type")
+        lab = _safe_token(from_label, "label")
+        fld = _safe_token(field, "property")
+        res = self.client.query(
+            f"MATCH (a:`{lab}`)-[:`{rel}`]->(b) WHERE a.`{fld}` IN $vals "
+            f"RETURN a.`{fld}` AS v, collect(DISTINCT b.id) AS ts",
+            {"vals": list(values)}, db=self.db)
+        return {r["v"]: sorted(r["ts"]) for r in res}
+
     def exists(self, label: str, ids: Sequence[str]) -> set:
         """
         The ids that already exist as nodes of a type.
@@ -316,6 +430,28 @@ class Neo4jGraph:
             records: list, the query's result records
         """
         return self.client.query(cypher, params or {}, db=self.db)
+
+    def read(self, cypher: str, params: Optional[Dict[str, Any]] = None):
+        """
+        Run a read-only Cypher query.
+
+        The query runs in a READ transaction on its own driver, so Neo4j itself rejects any write
+        in it. Writes go through the platform's write intents (gated and journaled), never here.
+
+        Args:
+            cypher: str, the Cypher query
+            params: dict, optional, the query parameters
+
+        Returns:
+            records: list, the query's result records
+        """
+        if self._reader is None:
+            from neo4j import GraphDatabase
+            uri, user, password = self._auth
+            self._reader = GraphDatabase.driver(uri, auth=(user, password))
+        from neo4j import READ_ACCESS
+        with self._reader.session(database=self.db, default_access_mode=READ_ACCESS) as session:
+            return session.execute_read(lambda tx: list(tx.run(cypher, params or {})))
 
 
 # ====================================================================================== content
@@ -383,6 +519,33 @@ class InMemoryContent:
                 cur = [x for x in str(meta.get(key, "")).split("|") if x]
                 meta[key] = "|".join(cur + [v for v in vs if v not in cur])
                 n += 1
+        return n
+
+    def retain_refs(self, ids: Sequence[str], key: str, keep: Dict[str, Sequence[str]]) -> int:
+        """
+        Keep only the reference values still backed by the graph in entries' field ``key``.
+
+        Values are dropped, never added, and the remaining ones keep their order. An entry with
+        nothing left gets an empty field. Ids with no entry are skipped.
+
+        Args:
+            ids: Sequence[str], the entry ids to check
+            key: str, the metadata field, e.g. ``ref_<relation>``
+            keep: Dict[str, Sequence[str]], entry id to the values that stay (missing: none stay)
+
+        Returns:
+            n: int, how many entries changed
+        """
+        n = 0
+        for i in ids:
+            if i in self.rows:
+                meta = self.rows[i]["meta"]
+                cur = [x for x in str(meta.get(key, "")).split("|") if x]
+                stay = set(keep.get(i, ()))
+                new = [x for x in cur if x in stay]
+                if new != cur:
+                    meta[key] = "|".join(new)
+                    n += 1
         return n
 
     def get(self, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
@@ -525,6 +688,41 @@ class ChromaContent:
         for s in range(0, len(new_ids), self.MAX_BATCH):
             self.col.update(ids=new_ids[s:s + self.MAX_BATCH], metadatas=new_meta[s:s + self.MAX_BATCH])
         return len(by_id)
+
+    def retain_refs(self, ids: Sequence[str], key: str, keep: Dict[str, Sequence[str]]) -> int:
+        """
+        Keep only the reference values still backed by the graph in entries' field ``key``.
+
+        Values are dropped, never added, and the remaining ones keep their order. An entry with
+        nothing left gets an empty field. Ids with no entry are skipped, and only entries that
+        change are updated. Reads and updates go in batches of ``MAX_BATCH``.
+
+        Args:
+            ids: Sequence[str], the entry ids to check
+            key: str, the metadata field, e.g. ``ref_<relation>``
+            keep: Dict[str, Sequence[str]], entry id to the values that stay (missing: none stay)
+
+        Returns:
+            n: int, how many entries changed
+        """
+        uniq = list(dict.fromkeys(ids))
+        by_id: Dict[str, Any] = {}
+        for s in range(0, len(uniq), self.MAX_BATCH):
+            got = self.col.get(ids=uniq[s:s + self.MAX_BATCH], include=["metadatas"])
+            by_id.update(zip(got["ids"], got["metadatas"]))
+        new_ids, new_meta = [], []
+        for i, m in by_id.items():
+            meta = dict(m or {})
+            cur = [x for x in str(meta.get(key, "")).split("|") if x]
+            stay = set(keep.get(i, ()))
+            new = [x for x in cur if x in stay]
+            if new != cur:
+                meta[key] = "|".join(new)
+                new_ids.append(i)
+                new_meta.append(meta)
+        for s in range(0, len(new_ids), self.MAX_BATCH):
+            self.col.update(ids=new_ids[s:s + self.MAX_BATCH], metadatas=new_meta[s:s + self.MAX_BATCH])
+        return len(new_ids)
 
     def get(self, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         """
