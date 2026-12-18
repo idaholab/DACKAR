@@ -37,9 +37,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from pathlib import Path
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 from dackar.RCA.ner.causal_condition_adapter import extract_stage5_causal_condition
 
@@ -127,9 +130,11 @@ def _write_jsonl(path: Path, records: Iterable[Dict[str, Any]]) -> None:
 
 
 def _safe_int(x: Any, default: int = 0) -> int:
+    # Narrow catch: int() raises only TypeError/ValueError on bad input; the
+    # fallback IS the contract here, so this is not a swallowed failure.
     try:
         return int(x)
-    except Exception:
+    except (TypeError, ValueError):
         return default
 
 def _safe_optional_int(x: Any) -> Optional[int]:
@@ -137,7 +142,7 @@ def _safe_optional_int(x: Any) -> Optional[int]:
         if x is None or x == "":
             return None
         return int(x)
-    except Exception:
+    except (TypeError, ValueError):
         return None
 
 def _extract_equipment_ids_quick(text: str, limit: int = 50) -> List[str]:
@@ -472,6 +477,7 @@ def augment_chunks_with_structured_summaries(
 
         except Exception as e:
             failed += 1
+            logger.debug("chunk augmentation failed (doc_type=%s): %s", doc_type, e)
             c["augmentation"] = {"status": "error", "error": str(e), "doc_type": doc_type}
             # Keep chunk even if it failed, so you can inspect errors later.
 
@@ -691,8 +697,12 @@ def build_chunk_metadata(
         "doc_type": ctx.doc_type,
         "authority_level": ctx.authority_level,
         "section_role": ctx.section_role,
-        "page_start": int(ctx.page_start),
-        "page_end": int(ctx.page_end),
+        # page_start/page_end may be None when the chunk has no page metadata
+        # (_safe_optional_int above returns None); preserve None rather than
+        # crashing on int(None).  Downstream page-order checks already guard on
+        # `is not None` before comparing.
+        "page_start": int(ctx.page_start) if ctx.page_start is not None else None,
+        "page_end": int(ctx.page_end) if ctx.page_end is not None else None,
 
         # retrieval/filter fields
         "equipment_ids": equipment_ids,
@@ -792,8 +802,9 @@ def build_processed_text_record(
         "provenance": {
             "chunk_id": chunk_id,
             "section_path": ctx.section_path,
-            "page_start": int(ctx.page_start),
-            "page_end": int(ctx.page_end),
+            # None-safe: a chunk with no page metadata carries null pages.
+            "page_start": int(ctx.page_start) if ctx.page_start is not None else None,
+            "page_end": int(ctx.page_end) if ctx.page_end is not None else None,
             "authority_level": ctx.authority_level,
             "section_role": ctx.section_role,
             "source_chunk_type": chunk.get("type"),

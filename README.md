@@ -69,7 +69,7 @@ conda create -n dackar python=3.11
 conda activate dackar
 
 # CPU-only torch, matching uv's routing; omit to get the default PyPI build:
-pip install "torch==2.9.1" --index-url https://download.pytorch.org/whl/cpu
+pip install "torch==2.13.0" --index-url https://download.pytorch.org/whl/cpu
 
 pip install .                              # core (enough to run the test suite)
 pip install . --group rca --group kg       # add optional groups (needs pip >= 25.1)
