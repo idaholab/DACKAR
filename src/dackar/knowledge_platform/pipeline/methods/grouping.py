@@ -136,7 +136,7 @@ def vectors(texts: pd.Index, model: str, mask_tags: bool, cache_dir: str, batch:
     """
     key = hashlib.sha1((model + "|" + str(mask_tags) + "|").encode()).hexdigest()[:8]
     vec_path, idx_path = os.path.join(cache_dir, f"vectors_{key}.npy"), os.path.join(cache_dir, f"index_{key}.json")
-    V, keys = (np.load(vec_path), json.load(open(idx_path))) if os.path.exists(vec_path) and os.path.exists(idx_path) \
+    V, keys = (np.load(vec_path), json.load(open(idx_path, encoding="utf-8"))) if os.path.exists(vec_path) and os.path.exists(idx_path) \
         else (None, [])
     cached = {h: i for i, h in enumerate(keys)}
     hashes = [hashlib.sha1(t.encode()).hexdigest() for t in texts]
@@ -159,7 +159,7 @@ def vectors(texts: pd.Index, model: str, mask_tags: bool, cache_dir: str, batch:
                 keys += pend_k
                 pend_v, pend_k = [], []
                 np.save(vec_path, V)
-                json.dump(keys, open(idx_path, "w"))
+                json.dump(keys, open(idx_path, "w", encoding="utf-8"))
                 print(f"  recurrence: embedded {done:,}/{len(todo):,} ({done / max(1e-9, time.time() - t0):.0f}/s)", flush=True)
         cached = {h: i for i, h in enumerate(keys)}
     return V[[cached[h] for h in hashes]]

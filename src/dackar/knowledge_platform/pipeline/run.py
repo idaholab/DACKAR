@@ -114,7 +114,7 @@ class Plant:
         self.profile = prof if os.path.exists(prof) else None
         self.run_dir = os.path.join(plant_dir, "run")
         self.state_path = os.path.join(self.run_dir, "state.json")
-        self.state = json.load(open(self.state_path)) if os.path.exists(self.state_path) else {}
+        self.state = json.load(open(self.state_path, encoding="utf-8")) if os.path.exists(self.state_path) else {}
         self.state.setdefault("steps", {})
         self.state.setdefault("approved", {})
 
@@ -123,7 +123,7 @@ class Plant:
         Write the run state to ``run/state.json``.
         """
         os.makedirs(self.run_dir, exist_ok=True)
-        with open(self.state_path, "w") as fh:
+        with open(self.state_path, "w", encoding="utf-8") as fh:
             json.dump(self.state, fh, indent=2)
 
     def approve(self, point: str) -> None:
@@ -169,7 +169,7 @@ class Plant:
         self.save()
         path = os.path.join(self.run_dir, "review", f"{point}.json")      # what the person approves
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             json.dump(output, fh, indent=2, default=str)
         print(f"\nREVIEW POINT {point}" + (" (its output changed since it was approved)" if changed else ""))
         print(what)
@@ -223,11 +223,11 @@ def run_plant(plant_dir: str, approve: Optional[str] = None, env: Optional[Dict[
     if not all(c.ok for c in checks):
         return 1
     # 2. ingest
-    fp = fingerprint([open(pl.manifest).read(), open(CONTRACT_PATH).read(), _file_stats(manifest, env)])
+    fp = fingerprint([open(pl.manifest, encoding="utf-8").read(), open(CONTRACT_PATH, encoding="utf-8").read(), _file_stats(manifest, env)])
     report_path = os.path.join(pl.run_dir, "ingest", "ingest_report.json")
     if pl.state["steps"].get("ingest") == fp and os.path.exists(report_path):
         print("ingest: unchanged, skipped")
-        rep = json.load(open(report_path))
+        rep = json.load(open(report_path, encoding="utf-8"))
     else:
         rep = I.ingest(pl.manifest, pl.run_dir, env=env)
         print(I.summary(rep))

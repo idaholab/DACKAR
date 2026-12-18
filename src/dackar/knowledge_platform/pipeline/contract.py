@@ -40,7 +40,7 @@ def load_contract(path: Path = CONTRACT_PATH) -> Dict[str, Any]:
     Returns:
         contract: dict, the parsed YAML (``contract_version``, ``formats``, ``types``, ``gate``, ...)
     """
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 
@@ -54,7 +54,7 @@ def load_manifest(path: str | Path) -> Dict[str, Any]:
     Returns:
         manifest: dict, the parsed YAML (``contract_version``, the root paths, ``sources``, ...)
     """
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
 
 

@@ -254,7 +254,7 @@ def _a10(ctx: Context) -> Dict[str, Any]:
     # drafts are cached by issue id and sample texts, so a rerun keeps the same wording and the
     # reviewer is not shown a new draft for an issue that did not change
     cache_path = os.path.join(ctx.run_dir, "cache", "issue_name_drafts.json")
-    cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+    cache = json.load(open(cache_path, encoding="utf-8")) if os.path.exists(cache_path) else {}
     need_llm = any(cid not in reviewed and _draft_key(cid, smp) not in cache for _, cid, smp in plan)
     llm = _start_llm() if need_llm else None
     rows, nodes, drafted_now = [], [], 0
@@ -274,7 +274,7 @@ def _a10(ctx: Context) -> Dict[str, Any]:
         if name:
             nodes.append({"id": cid, "name": name, "name_basis": basis})
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    with open(cache_path, "w") as fh:
+    with open(cache_path, "w", encoding="utf-8") as fh:
         json.dump(cache, fh, indent=1)
     # review file: local, holds sample text; edits go into the profile's issue_names
     review = {"how_to_review": "Edit names in the plant profile under issue_names: {<issue id>: <name>}; "

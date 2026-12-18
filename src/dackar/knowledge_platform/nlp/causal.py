@@ -227,7 +227,7 @@ def load_cache(cache_dir: str, model: str = MODEL) -> Dict[str, List[Dict[str, A
     out: Dict[str, List[Dict[str, Any]]] = {}
     path = _cache_path(cache_dir, model)
     if os.path.exists(path):
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
                     r = json.loads(line)
@@ -265,7 +265,7 @@ def extract(texts: List[str], cache_dir: str, model: str = MODEL, llm=None,
         return done
     os.makedirs(cache_dir, exist_ok=True)
     t0 = time.time()
-    with open(_cache_path(cache_dir, model), "a") as fh:
+    with open(_cache_path(cache_dir, model), "a", encoding="utf-8") as fh:
         for i, t in enumerate(todo, 1):
             rel = extract_one(llm, t)
             fh.write(json.dumps({"k": text_key(t), "rel": rel}) + "\n")

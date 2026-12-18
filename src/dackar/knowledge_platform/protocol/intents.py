@@ -489,11 +489,14 @@ class Platform:
         """
         path = os.path.join(self.artifact_dir, name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        if isinstance(payload, (bytes, str)):
-            with open(path, "wb" if isinstance(payload, bytes) else "w") as fh:
+        if isinstance(payload, bytes):
+            with open(path, "wb") as fh:
+                fh.write(payload)
+        elif isinstance(payload, str):
+            with open(path, "w", encoding="utf-8") as fh:
                 fh.write(payload)
         else:
-            with open(path, "w") as fh:
+            with open(path, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2, default=str)
         return path
 

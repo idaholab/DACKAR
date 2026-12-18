@@ -399,7 +399,7 @@ def ingest(manifest_path: str, run_dir: str, env: Optional[Dict[str, str]] = Non
         raise ValueError("manifest check failed:\n" + check_report(checks))
     out_dir = os.path.join(run_dir, "ingest")
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(run_dir, ".gitignore"), "w") as fh:       # the run folder holds plant text
+    with open(os.path.join(run_dir, ".gitignore"), "w", encoding="utf-8") as fh:       # the run folder holds plant text
         fh.write("*\n")
     full = {"plant": manifest.get("plant"), "contract_version": contract["contract_version"],
             "generated": datetime.now().isoformat(timespec="seconds"), "sources": []}
@@ -419,7 +419,7 @@ def ingest(manifest_path: str, run_dir: str, env: Optional[Dict[str, str]] = Non
         rep["output"] = name + ".parquet"
         rep["seconds"] = round(time.time() - t0, 1)
         full["sources"].append(rep)
-    with open(os.path.join(out_dir, "ingest_report.json"), "w") as fh:
+    with open(os.path.join(out_dir, "ingest_report.json"), "w", encoding="utf-8") as fh:
         json.dump(full, fh, indent=2)
     return full
 

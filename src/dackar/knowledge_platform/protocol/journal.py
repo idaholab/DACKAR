@@ -45,7 +45,7 @@ class Journal:
         Args:
             event: dict, the event to record
         """
-        with open(self.path, "a") as fh:
+        with open(self.path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, default=str) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
@@ -95,7 +95,7 @@ class Journal:
         if not os.path.exists(self.path):
             return []
         out = []
-        with open(self.path) as fh:
+        with open(self.path, encoding="utf-8") as fh:
             for line in fh:
                 try:
                     out.append(json.loads(line))

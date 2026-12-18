@@ -79,7 +79,7 @@ def load_panels(root: Path = PANEL_DIR) -> Dict[str, Panel]:
         js = d / "panel.js"
         out.append(Panel(d.name, list(mod.NEEDS), int(mod.ORDER), getattr(mod, "KEY", None), getattr(mod, "data", None),
                          getattr(mod, "MARK", None), getattr(mod, "SUBOF", None),
-                         (d / "panel.html").read_text(), js.read_text() if js.exists() else ""))
+                         (d / "panel.html").read_text(encoding="utf-8"), js.read_text(encoding="utf-8") if js.exists() else ""))
     return {p.name: p for p in sorted(out, key=lambda p: p.order)}
 
 
@@ -133,7 +133,7 @@ def load_findings(run_dir: str) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     files = sorted(glob.glob(os.path.join(run_dir, "artifacts", "findings", "*.json")), key=os.path.getmtime)
     for f in files:
-        out[os.path.basename(f).split("_", 1)[0]] = json.load(open(f))
+        out[os.path.basename(f).split("_", 1)[0]] = json.load(open(f, encoding="utf-8"))
     return out
 
 
@@ -497,7 +497,7 @@ def render(D: Dict[str, Any], F: Dict[str, Any], profile, page: Path = PAGE) -> 
     skipped.sort(key=lambda x: PANELS[x["panel"]].order)
     D["panels_skipped"] = skipped
     marks = _marks(shown)
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     sections = "\n".join(PANELS[n].html.replace("{{mark}}", marks[n]) for n in shown)
     scripts = "\n".join("{\n" + PANELS[n].js + "}" for n in shown if PANELS[n].js)
     dash = profile.get("dashboard") or {}
@@ -542,7 +542,7 @@ def present(run_dir: str, profile_path: str, out_path: Optional[str] = None,
     assert "http://" not in html.split("<script>")[0] and "https://" not in html, "page must stay self-contained"
     out_path = out_path or os.path.join(run_dir, "artifacts", "dashboard.html")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w") as fh:
+    with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(html)
     return {"out": out_path, "bytes": len(html), "panels_skipped": D["panels_skipped"],
             "samples_missing_text": text.missing, "findings": sorted(F)}

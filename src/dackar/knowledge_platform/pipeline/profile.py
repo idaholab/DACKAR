@@ -111,11 +111,11 @@ def load_profile(plant_path: Optional[str | Path] = None, default_path: Path = D
     Returns:
         profile: Profile, the merged profile
     """
-    with open(default_path) as fh:
+    with open(default_path, encoding="utf-8") as fh:
         base = yaml.safe_load(fh) or {}
     over = {}
     if plant_path:
-        with open(plant_path) as fh:
+        with open(plant_path, encoding="utf-8") as fh:
             over = yaml.safe_load(fh) or {}
     # a plant's pattern set replaces the default set as a whole: mixing two plants' word lists
     # pattern by pattern would give a filter neither was tuned for

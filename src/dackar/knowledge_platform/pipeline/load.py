@@ -229,7 +229,7 @@ def load(run_dir: str, content_scope: Optional[str] = None, run_id: Optional[str
     profile = load_profile(profile_path)
     scope = content_scope or profile.get_path("embeddings.scope", "problem")
     codes = profile.get("codes") or {}
-    rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json")))
+    rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json"), encoding="utf-8"))
     embed = ollama_embedder(profile.get_path("embeddings.model", EMBED_MODEL))
     plat = make_platform(run_dir, run_id, embed=embed, embed_model=profile.get_path("embeddings.model", EMBED_MODEL))
     pending = plat.replay()                               # finish anything an earlier run left open

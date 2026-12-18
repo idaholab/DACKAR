@@ -168,6 +168,6 @@ def run_methods(methods: List[Method], ctx: Context, only: Optional[List[str]] =
             entry["review_point"] = True
             break
     path = os.path.join(ctx.run_dir, "run_log.json")
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         json.dump(log, fh, indent=2, default=str)
     return log

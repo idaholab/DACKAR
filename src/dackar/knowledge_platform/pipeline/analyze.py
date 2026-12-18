@@ -45,7 +45,7 @@ def load_records(run_dir: str) -> dict:
         records: dict, record type to a pd.DataFrame of its records
     """
     import pyarrow.parquet as pq
-    rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json")))
+    rep = json.load(open(os.path.join(run_dir, "ingest", "ingest_report.json"), encoding="utf-8"))
     parts: dict = {}
     for s in rep["sources"]:
         if "output" in s:
@@ -94,7 +94,7 @@ def analyze(run_dir: str, profile_path: str, stores: bool = False, only: List[st
         out = os.path.join(run_dir, "analysis")
         os.makedirs(out, exist_ok=True)
         for code, f in ctx.findings.items():
-            with open(os.path.join(out, f"{code}.json"), "w") as fh:
+            with open(os.path.join(out, f"{code}.json"), "w", encoding="utf-8") as fh:
                 json.dump(f, fh, indent=2, default=str)
     return ctx
 
