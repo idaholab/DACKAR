@@ -15,10 +15,35 @@ Created on March, 2025
 # Use ":config initialNodeDisplay: 1000" to set the limit of nodes for display in Neo4j Browser
 
 
+import functools
+import json
+import math
+import numbers
 import re
+from pathlib import Path
 from neo4j import GraphDatabase
 import logging
 logger = logging.getLogger(__name__)
+
+_BASE_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "baseSchema.json"
+
+
+@functools.lru_cache(maxsize=1)
+def _bfo_categories():
+    """Return the closed BFO category vocabulary (the meta-schema's bfo_category enum).
+
+    Read from ``schemas/baseSchema.json`` so the vocabulary keeps one source of
+    truth. Loaded on first use, not at import, matching
+    ``kg_schema_builder_workflow._load_base_schema``: a change to the
+    meta-schema's layout then breaks only the stale-label removal in
+    :meth:`Py2Neo.upsert_nodes_batch`, not every import of this module.
+
+    Returns:
+        tuple[str, ...]: the allowed category names.
+    """
+    with open(_BASE_SCHEMA_PATH, "r", encoding="utf-8") as f:
+        schema = json.load(f)
+    return tuple(schema["properties"]["node"]["additionalProperties"]["properties"]["bfo_category"]["enum"])
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -332,7 +357,7 @@ class Py2Neo:
         # result = [record.values() for record in result]
         return result
 
-    def upsert_nodes_batch(self, nodes, db=None, primary_keys=None):
+    def upsert_nodes_batch(self, nodes, db=None, primary_keys=None, bfo_categories=None):
         """Batch-upsert a collection of nodes, grouped by label.
 
         Nodes are merged on their primary-key attribute so that repeated calls
@@ -344,12 +369,25 @@ class Py2Neo:
         must contain the merge-key property. Used by the schema-governed KG
         batch-ingestion workflows.
 
+        When *bfo_categories* supplies a category for a label, that category is
+        added as a **second Neo4j label** on the merged node (via ``SET``, not in
+        the ``MERGE`` pattern), so cross-schema queries such as
+        ``MATCH (n:disposition)`` work without changing merge identity. Any other
+        BFO category label on the node (the closed ``bfo_category`` enum in
+        ``schemas/baseSchema.json``) is removed in the same statement, so
+        re-ingesting after a label's declared category changes leaves only the
+        new one. A label absent from the map (e.g. an external schema that omits
+        ``bfo_category``) is upserted exactly as before.
+
         Args:
             nodes (Sequence[dict]): sequence of ``{"label": str, "attrs": dict}`` dicts.
             db (str, optional): target database name; uses the driver default when None. Defaults to None.
             primary_keys (dict, optional): ``{label: key_name}`` merge-key map. Defaults to ``"id"`` per label.
+            bfo_categories (dict, optional): ``{label: bfo_category}`` map; adds the category as a
+                second node label. Labels absent from the map get no second label. Defaults to None.
         """
         primary_keys = primary_keys or {}
+        bfo_categories = bfo_categories or {}
         grouped = {}
         for node in nodes:
             label = _safe_token(node["label"], "label")
@@ -362,9 +400,56 @@ class Py2Neo:
                 f"MERGE (n:`{label}` {{`{pk}`: row.`{pk}`}}) "
                 f"SET n += row"
             )
+            category = bfo_categories.get(label)
+            if category:
+                safe_category = _safe_token(category, "bfo_category")
+                # Drop any other category label left by an ingestion under an
+                # older schema version (e.g. causal_factor moved from
+                # disposition to process), never the node's own label.
+                stale = sorted(set(_bfo_categories()) - {safe_category, label})
+                if stale:
+                    query += " REMOVE n" + "".join(f":`{c}`" for c in stale)
+                query += f" SET n:`{safe_category}`"
             self.write(query, {"rows": rows}, db=db)
 
-    def upsert_edges_batch(self, edges, db=None, primary_keys=None):
+    @staticmethod
+    def _check_relation_bounds(edge, relation_bounds):
+        """Range-check one edge's attrs against declared numeric bounds.
+
+        Args:
+            edge (dict): an edge descriptor with ``"type"`` and optional ``"attrs"``.
+            relation_bounds (dict): ``{rel_type: {prop: {"minimum"/"maximum": num}}}``.
+
+        Raises:
+            ValueError: if a property value is not a real number (a string, a
+                ``bool``, or NaN, none of which a range comparison can judge), or
+                is below its ``minimum`` or above its ``maximum``. ``None`` values
+                and unbounded properties are skipped.
+        """
+        bounds_for_type = relation_bounds.get(edge.get("type"))
+        if not bounds_for_type:
+            return
+        attrs = edge.get("attrs") or {}
+        for prop, bounds in bounds_for_type.items():
+            value = attrs.get(prop)
+            if value is None:
+                continue
+            # Reject before comparing: a string would raise an unrelated
+            # TypeError, and NaN compares False both ways so it would pass.
+            if isinstance(value, bool) or not isinstance(value, numbers.Real) or math.isnan(value):
+                raise ValueError(
+                    f"Relation {edge.get('type')!r} property {prop!r}={value!r} "
+                    f"is not a real number; cannot check declared bounds"
+                )
+            lo = bounds.get("minimum")
+            hi = bounds.get("maximum")
+            if (lo is not None and value < lo) or (hi is not None and value > hi):
+                raise ValueError(
+                    f"Relation {edge.get('type')!r} property {prop!r}={value!r} "
+                    f"is outside declared bounds [{lo}, {hi}]"
+                )
+
+    def upsert_edges_batch(self, edges, db=None, primary_keys=None, relation_bounds=None):
         """Batch-upsert a collection of relationships, grouped by endpoint labels and type.
 
         Each dict in *edges* must contain ``"from_label"``, ``"to_label"``,
@@ -374,12 +459,28 @@ class Py2Neo:
         (a ``{label: key_name}`` mapping) and defaulting to ``"id"`` per label.
         Used by the schema-governed KG batch-ingestion workflows.
 
+        When *relation_bounds* supplies numeric bounds for a relation type's
+        properties, each edge's ``attrs`` values are range-checked **before**
+        anything is written; a value outside its declared ``[minimum, maximum]``
+        raises :class:`ValueError` and nothing is persisted (fail-fast, matching
+        the other ingestion guards). A property without a declared bound, or a
+        ``None`` value, is not checked.
+
         Args:
             edges (Sequence[dict]): sequence of edge descriptor dicts.
             db (str, optional): target database name; uses the driver default when None. Defaults to None.
             primary_keys (dict, optional): ``{label: key_name}`` merge-key map. Defaults to ``"id"`` per label.
+            relation_bounds (dict, optional): ``{rel_type: {prop: {"minimum"/"maximum": num}}}`` map
+                (e.g. from :func:`build_relation_bounds_map`). Defaults to None (no range check).
+
+        Raises:
+            ValueError: if a bounded edge property value is not a real number
+                (string, ``bool``, NaN) or falls outside its declared bound.
         """
         primary_keys = primary_keys or {}
+        relation_bounds = relation_bounds or {}
+        for edge in edges:
+            self._check_relation_bounds(edge, relation_bounds)
         grouped = {}
         for edge in edges:
             key = (

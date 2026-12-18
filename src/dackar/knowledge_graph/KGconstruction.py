@@ -69,35 +69,17 @@ class KG:
         with open(baseSchemaLocation, "r") as f:
             self.baseSchema = json.load(f)
 
-        # Curated set of predefined schemas available in DACKAR. Deprecated
-        # schemas (customMbseSchema, reqTechspecSchema) are intentionally
-        # excluded; their node definitions are superseded by mbseSchema.toml.
+        # Curated set of predefined schemas available in DACKAR. The module list
+        # is the single source of truth in schemas/MANIFEST.toml (SCHEMA_FOLLOWUPS
+        # #4 / A8), not hard-coded here, so it cannot drift from the manifest or
+        # the tests. Deprecated schemas (customMbseSchema, reqTechspecSchema) are
+        # excluded there; their node definitions are superseded by mbseSchema.toml.
         def _schemaPath(name):
             return os.path.join(currentDir, 'schemas', name + '.toml')
 
+        from dackar.knowledge_graph.kg_schema_builder_workflow import curated_module_names
         self.predefinedGraphSchemas = {
-            name: _schemaPath(name)
-            for name in [
-                'nuclearEntitySchema',
-                'mbseSchema',
-                'documentSchema',
-                'conditionReportSchema',
-                'fmeaSchema',
-                'causalSchema',
-                'safetyRiskSchema',
-                'rootCauseAnalysisSchema',
-                'hazopSchema',
-                'stpaSchema',
-                'workOrderSchema',
-                'outageSchema',
-                'equipmentOperationSchema',
-                'monitoringSystemSchema',
-                'numericPerformanceSchema',
-                'supplyChainSchema',
-                'systemSimulationSchema',
-                'temporalRelationSchema',
-                'regulatorySchema',
-            ]
+            name: _schemaPath(name) for name in curated_module_names()
         }
 
     def resetGraph(self):
@@ -190,13 +172,14 @@ class KG:
 
         return configData
 
-    def importGraphSchemas(self, schemaFiles, crossCheck=True, replace=False):
+    def importGraphSchemas(self, schemaFiles, crossCheck=True, replace=False, curated=False):
         """
         Method that imports a batch of schemas atomically. Each file is parsed
         and per-file-validated into a temporary candidate registry; the whole
-        candidate is cross-checked; session state (self.graphSchemas) is
-        replaced only once every check passes, so a failure anywhere leaves the
-        existing registry untouched (no partial load).
+        candidate is cross-checked and the curated bfo_category contract is
+        enforced; session state (self.graphSchemas) is replaced only once every
+        check passes, so a failure anywhere leaves the existing registry
+        untouched (no partial load).
         @ In, schemaFiles, dict, mapping {schemaName: tomlFilename}
         @ In, crossCheck, bool, run whole-set cross-schema integrity (duplicate
             nodes/relation-triples and endpoint resolution) on the candidate
@@ -205,6 +188,12 @@ class KG:
         @ In, replace, bool, build the candidate from an empty registry rather
             than layering on the committed set, so re-loading the same set is
             idempotent instead of failing on existing names (default False).
+        @ In, curated, bool, treat every file in the batch as part of the
+            curated set and require a valid bfo_category on all of its nodes.
+            When False the requirement still applies to any file that is one of
+            the curated files listed in schemas/MANIFEST.toml, whichever import
+            path loads it; other (external/experimental) files may omit the tag
+            (default False).
         @ Out, None
         """
         candidate = {} if replace else dict(self.graphSchemas)
@@ -218,7 +207,31 @@ class KG:
         if crossCheck:
             self._crossSchemasCheck(candidate)
 
+        self._requireCuratedBfoCategories(candidate, schemaFiles, curated)
+
         self.graphSchemas = candidate
+
+    def _requireCuratedBfoCategories(self, candidate, schemaFiles, curated):
+        """
+        Enforce the curated-only bfo_category contract on a batch before it is
+        committed: every node of a curated schema must carry a bfo_category
+        drawn from the meta-schema's closed enum. The meta-schema itself keeps
+        the field optional (external/experimental schemas may omit it), so this
+        stronger requirement is enforced here, for the curated set only, not in
+        baseSchema.json (SCHEMA_FOLLOWUPS #2).
+        @ In, candidate, dict, the parsed candidate registry {schemaName: schema}
+        @ In, schemaFiles, dict, the batch being imported {schemaName: tomlFilename}
+        @ In, curated, bool, check every file in the batch, not only the
+            manifest-listed curated files
+        @ Out, None
+        """
+        from dackar.knowledge_graph.kg_schema_builder_workflow import curated_module_names, require_bfo_categories
+        schemaDir = Path(__file__).resolve().parent / 'schemas'
+        curatedPaths = {(schemaDir / (name + '.toml')).resolve() for name in curated_module_names()}
+        allowed = self.baseSchema["properties"]["node"]["additionalProperties"]["properties"]["bfo_category"]["enum"]
+        for name, path in schemaFiles.items():
+            if curated or Path(path).resolve() in curatedPaths:
+                require_bfo_categories(candidate[name], allowed=allowed)
 
     def importGraphSchema(self, graphSchemaName, tomlFilename):
         """
@@ -240,12 +253,14 @@ class KG:
         Method that loads the full curated set of predefined DACKAR schemas and
         validates cross-schema integrity once the whole set is in memory. The
         load is atomic (session state is replaced only after the whole set
-        validates) and idempotent (a repeat load rebuilds the same set rather
-        than failing on existing names).
+        validates, including the curated bfo_category check) and idempotent (a
+        repeat load rebuilds the same set rather than failing on existing names).
+        Every file loaded here is held to the curated bfo_category contract,
+        even when predefinedGraphSchemas points at a copy outside schemas/.
         @ In, None
         @ Out, None
         """
-        self.importGraphSchemas(self.predefinedGraphSchemas, crossCheck=True, replace=True)
+        self.importGraphSchemas(self.predefinedGraphSchemas, crossCheck=True, replace=True, curated=True)
 
     def removeGraphSchema(self, graphSchemaName):
         """

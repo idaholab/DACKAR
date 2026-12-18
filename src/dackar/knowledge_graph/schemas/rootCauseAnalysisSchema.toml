@@ -1,5 +1,22 @@
 title = "Root Cause Analysis Schema"
-version = "1.1"
+version = "1.3"
+
+# ============================================================
+# CHANGELOG v1.2 → v1.3
+# ============================================================
+#
+# Driven by apparent cause evaluations recorded inside condition
+# reports, which carry an analysis method, discussion and conclusions, and
+# coded causes, but no separate start date or status.
+#
+# 1. [MEDIUM]  rca_case gains analysis_method, discussion and conclusions.
+# 2. [MEDIUM]  rca_case.start_date and rca_case.status are now optional.
+# 3. [MEDIUM]  causal_factor gains cause_code (raw plant cause code).
+# 4. [MEDIUM]  Added refers (rca_case → nuclear_entity) and
+#              has_temporal_reference (rca_case → temporal_entity) for NLP
+#              entities extracted from the discussion and conclusions text.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -10,20 +27,24 @@ bfo_category = "information_artifact"
 node_description = "Represents a structured investigation into the root causes of an observed abnormal condition, failure, or event. It includes hypotheses, evidence, conclusions, and recommended actions."
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the RCA case." },
-  { name = "start_date", type = "string", optional = false, description = "Date the RCA investigation began." },
+  { name = "start_date", type = "string", optional = true, description = "Date the RCA investigation began." },
   { name = "end_date", type = "string", optional = true, description = "Date the RCA investigation concluded." },
-  { name = "status", type = "enum", optional = false, description = "Current status of the RCA case.", enum_values = ["open", "in_progress", "closed"] },
-  { name = "summary", type = "string", optional = true, description = "Brief summary of the RCA findings." }
+  { name = "status", type = "enum", optional = true, description = "Current status of the RCA case.", enum_values = ["open", "in_progress", "closed"] },
+  { name = "summary", type = "string", optional = true, description = "Brief summary of the RCA findings." },
+  { name = "analysis_method", type = "string", optional = true, description = "Evaluation method used, as named by the plant (e.g., an equipment apparent cause evaluation or a root cause evaluation)." },
+  { name = "discussion", type = "string", optional = true, description = "Discussion of facts: the narrative of what happened and the relevant background." },
+  { name = "conclusions", type = "string", optional = true, description = "Conclusions of the evaluation, including the causes found and the next corrective actions." }
 ]
 
 [node.causal_factor]
-bfo_category = "disposition"
-node_description = "Represents a contributing factor identified during the RCA process, which may be technical, human, organizational, or environmental."
+bfo_category = "process"
+node_description = "Represents a contributing factor identified during the RCA process, which may be technical, human, organizational, or environmental. Unlike an FMEA `cause` (a prospective disposition — what could bring about a failure), a causal_factor is retrospective: the realized occurrence that actually contributed to the failure under investigation, hence an occurrent (process). Organizational factors (e.g. an inadequate procedure) are processes too — they unfold over time as enacted."
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identifier for the causal factor." },
   { name = "factor_type", type = "enum", optional = false, description = "Type of causal factor.", enum_values = ["technical", "human", "organizational", "environmental", "unknown"] },
   { name = "description", type = "string", optional = false, description = "Detailed explanation of the factor." },
-  { name = "evidence", type = "string", optional = true, description = "Supporting evidence or observations." }
+  { name = "evidence", type = "string", optional = true, description = "Supporting evidence or observations." },
+  { name = "cause_code", type = "string", optional = true, description = "Cause code assigned under the plant's cause coding scheme (e.g., 'CC-12'). Kept as the raw plant code." }
 ]
 
 [node.corrective_action]
@@ -66,3 +87,13 @@ to_entity = "causal_factor"
 relation_description = "Links a corrective action to a work order that implements it."
 from_entity = "corrective_action"
 to_entity = "work_order"
+
+[relation.refers]
+relation_description = "Indicates that a nuclear-relevant entity (material, chemical, failure mode, degradation mechanism, component, and similar) extracted by NLP is referenced in the discussion or conclusions text of an RCA case. The extracted mention is grounded into the structured model through the resolves_to_* relations of nuclearEntitySchema."
+from_entity = "rca_case"
+to_entity = "nuclear_entity"
+
+[relation.has_temporal_reference]
+relation_description = "Indicates that the discussion or conclusions text of an RCA case mentions an explicit or implicit reference to a point or span in time."
+from_entity = "rca_case"
+to_entity = "temporal_entity"

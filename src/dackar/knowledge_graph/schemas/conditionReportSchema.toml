@@ -1,5 +1,28 @@
 title = "Condition Report Graph Schema"
-version = "1.0"
+version = "1.1"
+
+# ============================================================
+# CHANGELOG v1.0 → v1.1
+# ============================================================
+#
+# Driven by a plant condition report extract (report, discovery and
+# event dates; title; equipment-failure flag; unit and facility; narrative
+# sections for the condition, action taken and recommended resolution).
+#
+# 1. [HIGH]    condition_report gains title, description, action_taken and
+#              recommended_resolution (narrative text, the input to NER/RCA).
+# 2. [HIGH]    condition_report gains discovery_date and event_date; `date`
+#              stays the required report date.
+# 3. [MEDIUM]  condition_report gains equipment_failure, significance_level
+#              (raw plant code, e.g. 'L2'), facility_code and plant_unit.
+# 4. [MEDIUM]  mentions gains is_primary (the component the report is about,
+#              usually the tag in its title); linked_to_report gains link_type.
+#
+# Evaluation content (discussion of facts, conclusions, analysis method,
+# cause codes) is modeled on rca_case / causal_factor in
+# rootCauseAnalysisSchema, linked by investigates.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -11,6 +34,16 @@ node_description = "Represents a structured report documenting an observed abnor
 node_properties = [
   { name = "id", type = "string", optional = false, description = "Stable unique identification number of the condition report." },
   { name = "date", type = "string", optional = false, description = "Timestamp indicating when the condition report was created or issued." },
+  { name = "title", type = "string", optional = true, description = "Short title of the condition report as recorded in the source system." },
+  { name = "description", type = "string", optional = true, description = "Narrative description of the observed condition, including how it was discovered." },
+  { name = "action_taken", type = "string", optional = true, description = "Narrative of the immediate actions taken in response to the condition." },
+  { name = "recommended_resolution", type = "string", optional = true, description = "Narrative of the recommended resolution, often citing work requests, work orders, or follow-up actions." },
+  { name = "discovery_date", type = "datetime", optional = true, description = "Date the condition was discovered; may precede the report date." },
+  { name = "event_date", type = "datetime", optional = true, description = "Date the condition or event actually occurred; may precede the discovery and report dates." },
+  { name = "equipment_failure", type = "boolean", optional = true, description = "True if the condition is recorded as an equipment failure." },
+  { name = "significance_level", type = "string", optional = true, description = "Significance level or category assigned to the report under the plant's condition reporting process (e.g., 'L2', 'L3'). Kept as the raw plant code; it determines the depth of evaluation." },
+  { name = "facility_code", type = "string", optional = true, description = "Plant code of the facility the report belongs to, as recorded in the source (the id of the mbseSchema facility node)." },
+  { name = "plant_unit", type = "string", optional = true, description = "Plant unit the report belongs to, as recorded in the source. Stored as a string even when numeric. Named plant_unit (not unit) because 'unit' elsewhere in the schema set means a unit of measure, and a plant unit is also its own node (mbseSchema unit)." },
   { name = "conjecture", type = "boolean", optional = true, description = "Indicates if a conjecture is being presented in the text." },
   { name = "report_author", type = "string", optional = true, description = "Name or identifier of the person who authored the report." },
   { name = "location", type = "string", optional = true, description = "Physical or logical location where the condition was observed." },
@@ -31,6 +64,9 @@ to_entity = "nuclear_entity"
 relation_description = "Indicates that a specific installed plant element has been explicitly referenced within a condition report, establishing a contextual link between the reported abnormal event and the physical asset involved."
 from_entity = "condition_report"
 to_entity = "element_usage"
+relation_properties = [
+  { name = "is_primary", type = "boolean", optional = true, description = "True for the component the report is about (usually the tag in its title), as opposed to other equipment mentioned in the text." }
+]
 
 [relation.has_temporal_reference]
 relation_description = "Indicates that the textual report mentions an explicit or implicit reference to a point or span in time."
@@ -46,3 +82,6 @@ to_entity = "causal_factor"
 relation_description = "Connects this condition report to another report that is related by similarity, follow-up, or shared context."
 from_entity = "condition_report"
 to_entity = "condition_report"
+relation_properties = [
+  { name = "link_type", type = "string", optional = true, description = "Kind of relationship, such as 'previous_similar_condition' (an earlier report of the same condition), 'follow_up', or 'similar_text'." }
+]

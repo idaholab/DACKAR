@@ -1,6 +1,37 @@
 title   = "Pragmatic MBSE-Inspired Knowledge Graph Metamodel for Nuclear Plant Architecture"
-version = "3.4"
+version = "3.5"
 
+# ============================================================
+# CHANGELOG v3.4 → v3.5
+# ============================================================
+#
+# 1. [HIGH]    Added plant-context nodes `facility` and `unit`, with relations
+#              has_unit (facility → unit) and located_in_unit
+#              (element_usage → unit). A system is still an element_usage whose
+#              element_definition has structural_kind = "system"; components
+#              attach to it with has_part_usage, and the system usage attaches
+#              to its unit with located_in_unit.
+#
+# 2. [MEDIUM]  Added `functional_equipment_group` (FEG) node and member_of_feg
+#              relation (element_usage → functional_equipment_group). An FEG
+#              groups components by maintenance/function, not by structure, so
+#              it is a membership relation rather than a has_part_usage level.
+#
+# 3. [MEDIUM]  element_usage gains source plant-database identifiers:
+#              system_code, equipment_type, equipment_number (all strings).
+#
+# 4. [LOW]     element_usage.status enum extended with "planned" (in the design,
+#              not yet installed) and "removed" (physically taken out of the
+#              plant). Existing values are unchanged.
+#
+# 5. [MEDIUM]  element_usage gains criticality, single_point_vulnerability and
+#              eq_status, attributes plant maintenance systems track per
+#              component.
+#
+# 6. [MEDIUM]  Added supports_usage (element_usage → element_usage) for support
+#              dependencies between systems or components, e.g. a service water
+#              system supplying bearing cooling to a pump.
+#
 # ============================================================
 # CHANGELOG v3.3 → v3.4
 # ============================================================
@@ -169,12 +200,18 @@ node_properties = [
   { name = "name",         type = "string", optional = false, description = "Preferred human-readable name of the specific plant occurrence or installed asset, such as 'EDG-A', 'Pump P-17A', or 'RCP-1A'." },
   { name = "tag",          type = "string", optional = true,  description = "Plant equipment tag, instrument tag, functional location tag, or other operational identifier assigned in plant documentation, P&IDs, or operational systems." },
   { name = "asset_id",     type = "string", optional = true,  description = "Identifier of the asset in an asset management, maintenance, reliability, or configuration management system (e.g., SAP PM functional location, CMMS asset number)." },
-  { name = "status",       type = "enum",   optional = true,  description = "Current lifecycle or availability status of the installed asset in the plant context.", enum_values = ["active", "inactive", "under_maintenance", "decommissioned"] },
+  { name = "status",       type = "enum",   optional = true,  description = "Current lifecycle or availability status of the asset in the plant context. 'planned' means it exists in the design but is not yet installed; 'removed' means it has been physically taken out of the plant.", enum_values = ["planned", "active", "inactive", "under_maintenance", "removed", "decommissioned"] },
   { name = "unit",         type = "string", optional = true,  description = "Plant unit, reactor unit, block, or unit-level designation to which the usage belongs (e.g., Unit 1, Unit 2)." },
   { name = "train",        type = "string", optional = true,  description = "Train designation of the usage (e.g., Train A, Train B).  Supports redundancy-aware analysis and querying of safety system independence." },
   { name = "division",     type = "string", optional = true,  description = "Division, channel, or independence grouping associated with the usage under the plant's classification scheme (e.g., Division I, Division II, Class 1E Channel A)." },
   { name = "location",     type = "string", optional = true,  description = "Physical or logical location of the installed asset, such as building, room number, panel identifier, cabinet, elevation, or functional location in the plant layout." },
-  { name = "source_model_id", type = "string", optional = true, description = "Identifier of the corresponding usage, part, or occurrence in the originating architecture model or imported source dataset." }
+  { name = "source_model_id", type = "string", optional = true, description = "Identifier of the corresponding usage, part, or occurrence in the originating architecture model or imported source dataset." },
+  { name = "system_code",      type = "string", optional = true, description = "System code of the usage as recorded in the plant equipment database (often the system field of the equipment tag). Stored as a string even when numeric, since it is an identifier, not a quantity. May be finer-grained than, or a different numbering scheme from, the operational system the usage belongs to. One system can span several codes (e.g., separate codes for its mechanical and its instrumentation and control equipment), so a system node is not keyed on a single code." },
+  { name = "equipment_type",   type = "string", optional = true, description = "Equipment type code as recorded in the plant equipment database (e.g., a pump, valve, or breaker type code). Kept as the raw source code; the type-level classification is carried by the instance_of link to an element_definition and its domain_category." },
+  { name = "equipment_number", type = "string", optional = true, description = "Equipment number as recorded in the plant equipment database: the alphanumeric code identifying the component, typically the last field of the equipment tag." },
+  { name = "criticality",      type = "string", optional = true, description = "Component criticality as assigned under the plant's equipment classification procedure. Free text because criticality schemes are plant-specific (e.g., critical / non-critical / run-to-failure categories); deliberately not the function_definition.criticality enum, which rates a function's importance rather than classifying a component." },
+  { name = "single_point_vulnerability", type = "boolean", optional = true, description = "True if the component is a single point vulnerability: its failure alone causes a unit or station trip, derating, or loss of a critical function." },
+  { name = "eq_status",        type = "string", optional = true, description = "Environmental qualification (EQ) status of the component as recorded in the plant's EQ program." }
 ]
 
 [node.port]
@@ -497,6 +534,79 @@ node_properties = [
   { name = "source",             type = "string", optional = true,  description = "Origin or authority from which the technical specification was derived (e.g., ASME BPVC Section III, vendor design report, FSAR Table 5.4-1)." },
   { name = "rationale",          type = "string", optional = true,  description = "Engineering basis, safety significance, or consequence justification associated with the specification value." },
   { name = "source_document_id", type = "string", optional = true,  description = "Identifier of the source document, section, table, clause, or calculation in which the specification is stated or derived." }
+]
+
+
+[node.facility]
+bfo_category = "material_entity"
+primary_key = "id"
+node_description = """
+Represents a plant or site: the top-level physical context in which units,
+systems, and installed equipment exist.
+
+A facility owns its units via has_unit.  It is a separate node type (not an
+element_usage) so that records from other schemas — work orders, outages,
+condition reports — can refer to a plant directly, without going through the
+architecture model.
+
+The id should be the plant code used by the source data (e.g., the FACILITY
+field of a plant equipment database), so the same plant resolves to the same
+node across datasets.
+"""
+node_properties = [
+  { name = "id",          type = "string", optional = false, description = "Stable unique identifier for the facility, normally the plant code used in the source data." },
+  { name = "name",        type = "string", optional = true,  description = "Human-readable name of the plant or site." },
+  { name = "description", type = "string", optional = true,  description = "Narrative description of the facility, such as reactor type, number of units, or ownership." }
+]
+
+[node.unit]
+bfo_category = "material_entity"
+primary_key = "id"
+node_description = """
+Represents a plant unit (reactor unit, block) within a facility.  A unit
+belongs to exactly one facility via has_unit, and system-level element
+usages are placed in it via located_in_unit.
+
+Unit designations repeat across plants (Unit 1 exists at many sites), so the
+id must include the facility (e.g., '<facility>:1').  The raw designation is
+kept in unit_number.  Shared or common equipment may be recorded under a
+plant-specific designation such as '0' or 'C'.
+
+The flat element_usage.unit property carries the same designation as a label
+for simple filtering; this node carries the structure.
+"""
+node_properties = [
+  { name = "id",          type = "string", optional = false, description = "Stable unique identifier for the unit; must include the facility, e.g., '<facility>:1'." },
+  { name = "unit_number", type = "string", optional = true,  description = "Unit designation as recorded in the source data (e.g., '1', '2', '0' or 'C' for common equipment). Stored as a string even when numeric." },
+  { name = "name",        type = "string", optional = true,  description = "Human-readable name of the unit, such as 'Unit 1'." },
+  { name = "description", type = "string", optional = true,  description = "Narrative description of the unit." }
+]
+
+[node.functional_equipment_group]
+bfo_category = "material_entity"
+primary_key = "id"
+node_description = """
+Represents a Functional Equipment Group (FEG): a named group of installed
+components recorded against equipment in a plant equipment database.
+
+In industry usage an FEG is typically a set of components that are taken out
+of service together for maintenance (for example a pump with its motor,
+breaker, and isolation valves, worked under one clearance), used in online
+risk management and work planning.  This meaning has not been confirmed for
+every data source, so the node makes no structural assumption: it groups
+components by maintenance or function, not by composition, and a group may
+span system codes.
+
+Members attach via member_of_feg (element_usage → functional_equipment_group),
+which also allows a component to belong to more than one group.  Whether FEG
+codes are unique per plant or only per unit is not yet confirmed; the id must
+include at least the facility, and also the unit if codes repeat across units.
+"""
+node_properties = [
+  { name = "id",          type = "string", optional = false, description = "Stable unique identifier for the group; must include at least the facility (and the unit if FEG codes repeat across units)." },
+  { name = "feg_code",    type = "string", optional = true,  description = "FEG code as recorded in the source data." },
+  { name = "name",        type = "string", optional = true,  description = "Human-readable name of the group." },
+  { name = "description", type = "string", optional = true,  description = "Narrative description of the group, such as its purpose or the function it supports." }
 ]
 
 
@@ -1309,6 +1419,56 @@ relation_properties = [
   { name = "normal_state",    type = "string", optional = false, description = "Normal position, alignment, or configuration of the element in the specified plant operating mode (e.g., 'open', 'closed', 'energized', 'de-energized', 'standby', 'auto', 'isolated', 'available')." },
   { name = "position_source", type = "string", optional = true,  description = "Source document that establishes the normal state for this element in this mode, such as an FSAR table, P&ID, design basis document, or plant procedure (e.g., 'FSAR Table 6.2-12', 'SOP-3.1 Attachment A', 'P&ID M-101 Rev. 6')." },
   { name = "is_safety_related", type = "boolean", optional = true, description = "True if the normal state in this mode is safety-significant — i.e., a deviation from this normal state could affect a safety function or initiate a plant event." }
+]
+
+
+# ============================================================
+# RELATIONS — PLANT CONTEXT AND EQUIPMENT GROUPS
+# ============================================================
+
+[relation.has_unit]
+relation_description = """
+Connects a facility to one of its units.  Each unit belongs to exactly one
+facility.
+"""
+from_entity = "facility"
+to_entity   = "unit"
+
+[relation.located_in_unit]
+relation_description = """
+Places an element usage in a plant unit.  Intended for system-level usages
+(an element_usage whose element_definition has structural_kind = "system");
+components inherit their unit through has_part_usage from their system.  It
+may also be used directly on a component that is not attached to a system
+node, such as shared or common equipment.
+"""
+from_entity = "element_usage"
+to_entity   = "unit"
+
+[relation.member_of_feg]
+relation_description = """
+Records that an installed element usage is a member of a Functional Equipment
+Group.  This is membership, not structural composition: a group may contain
+components from different systems, and a component may belong to more than
+one group.
+"""
+from_entity = "element_usage"
+to_entity   = "functional_equipment_group"
+
+
+[relation.supports_usage]
+relation_description = """
+Records that one element usage supports another, so a failure of the
+supporting element can degrade the supported one.  Typical uses are support
+systems: a service water system supplying bearing cooling to a pump, an AC
+power distribution system feeding its motors, or instrument air supplying
+its valves.  This is a dependency, not composition or a flow connection.
+"""
+from_entity = "element_usage"
+to_entity   = "element_usage"
+relation_properties = [
+  { name = "support_type", type = "string", optional = true, description = "Kind of support provided, such as cooling water, AC power, instrument air, or lubrication." },
+  { name = "description",  type = "string", optional = true, description = "Narrative of what is supplied and to which parts of the supported element." }
 ]
 
 

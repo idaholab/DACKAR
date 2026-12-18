@@ -1,5 +1,15 @@
 title = "Equipment Operational Context Schema"
-version = "1.1"
+version = "1.2"
+
+# ============================================================
+# CHANGELOG v1.1 → v1.2
+# ============================================================
+#
+# 1. [MEDIUM]  Added `performance_indicator` node and measures_element relation
+#              (performance_indicator → element_usage) for system performance
+#              goals and system health indicators defined in monitoring plans.
+#
+# ============================================================
 
 # ============================================================
 # NODE ENTITIES
@@ -53,9 +63,27 @@ node_properties = [
   { name = "linked_documents", type = "string", optional = true, description = "References to supporting documents such as FSAR or tech specs." }
 ]
 
+[node.performance_indicator]
+bfo_category = "information_artifact"
+node_description = "Represents a performance goal or health indicator defined for a system or equipment, such as the number of functional failures, a maintenance backlog, forced energy loss, or minimum equipment availability. Each indicator has a definition, a data source, and a target or grading scale (e.g., Green/White/Yellow/Red bands)."
+node_properties = [
+  { name = "id", type = "string", optional = false, description = "Stable unique identifier for the indicator." },
+  { name = "name", type = "string", optional = false, description = "Name of the indicator or goal." },
+  { name = "definition", type = "string", optional = true, description = "What the indicator measures and how it is computed." },
+  { name = "category", type = "string", optional = true, description = "Grouping used by the source, such as functional failures, maintenance backlog, operational challenges, engineering, or system-specific." },
+  { name = "data_source", type = "string", optional = true, description = "System or database the indicator is computed from." },
+  { name = "target", type = "string", optional = true, description = "Target or grading scale as stated in the source, e.g. '< 3 per year' or a Green/White/Yellow/Red band definition." },
+  { name = "per_unit", type = "boolean", optional = true, description = "True if the indicator is evaluated per plant unit rather than for the station." }
+]
+
 # ============================================================
 # RELATIONS
 # ============================================================
+
+[relation.measures_element]
+relation_description = "Indicates the installed plant element (usually a system-level element_usage) whose performance or health an indicator measures."
+from_entity = "performance_indicator"
+to_entity = "element_usage"
 
 [relation.monitored_by]
 relation_description = "Links an installed plant element to its associated monitoring configuration."
