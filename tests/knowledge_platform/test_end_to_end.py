@@ -64,6 +64,7 @@ def test_every_method_runs_on_a_synthetic_plant(tmp_path, monkeypatch):
 
 
 @needs_spacy_model
+@pytest.mark.usefixtures("chromadb_required")
 def test_one_command_stops_at_each_review_point_and_resumes(tmp_path, monkeypatch, capsys):
     from dackar.knowledge_platform.pipeline.run import STOPPED, run_plant
     prof = _synthetic_plant(tmp_path, monkeypatch)

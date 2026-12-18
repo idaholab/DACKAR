@@ -7,6 +7,7 @@ from dackar.knowledge_platform.protocol import Envelope, GateError, Platform, in
 from dackar.knowledge_platform.protocol.stores import InMemoryContent, InMemoryGraph
 
 
+
 def fake_embed(texts):
     return np.array([[len(t), t.count("a"), 1.0] for t in texts], dtype=float)
 
@@ -195,6 +196,7 @@ def test_refs_for_a_shared_text_naming_several_targets(plat):
     assert len(plat.graph.edges) == 4
 
 
+@pytest.mark.usefixtures("chromadb_required")
 def test_chroma_add_refs_with_repeated_ids(tmp_path):
     from dackar.knowledge_platform.protocol.stores import ChromaContent
     c = ChromaContent(str(tmp_path / "chroma"), "test_col")
@@ -203,6 +205,7 @@ def test_chroma_add_refs_with_repeated_ids(tmp_path):
     assert c.get(["a"])["a"]["meta"]["ref_m"] == "e:1|e:2"
 
 
+@pytest.mark.usefixtures("chromadb_required")
 def test_chroma_collection_is_cosine_and_refuses_another_model(tmp_path):
     from dackar.knowledge_platform.protocol.stores import ChromaContent
     c = ChromaContent(str(tmp_path / "chroma"), "test_col", embed_model="model-a")
@@ -213,6 +216,7 @@ def test_chroma_collection_is_cosine_and_refuses_another_model(tmp_path):
         ChromaContent(str(tmp_path / "chroma"), "test_col", embed_model="model-b")
 
 
+@pytest.mark.usefixtures("chromadb_required")
 def test_chroma_get_handles_more_ids_than_one_query_allows(tmp_path):
     from dackar.knowledge_platform.protocol.stores import ChromaContent
     c = ChromaContent(str(tmp_path / "chroma"), "test_col")

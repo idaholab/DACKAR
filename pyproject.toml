@@ -61,6 +61,9 @@ dependencies = [
   "xlrd",
   # YAML: data contract, plant manifests and profiles read by dackar.knowledge_platform.
   "pyyaml",
+  # Parquet engine. dackar.knowledge_platform writes its ingest output as parquet and
+  # reads it back with pyarrow; RCA's IncidentIndex.save()/load() also uses it.
+  "pyarrow",
   # Torch: CPU builds routed via [tool.uv.sources]. 2.13.0 fixes the open torch
   # advisories (GHSA-63cw-57p8-fm3p checkpoint-load RCE, GHSA-rrmf-rvhw-rf47).
   # The prior Windows pin at 2.8.0 (pytorch#166628, a torch/PyQt DLL conflict)
@@ -166,13 +169,6 @@ rca = [
   "streamlit",
   "nbformat",
   "requests",
-  # Parquet engine for IncidentIndex.save()/load() (RCA.log_pattern_recognition
-  # rca_pattern_search.indexer round-trips episodes through pandas parquet I/O).
-  # Previously reached only transitively (via streamlit / graphdatascience); pinned
-  # here so the uv --all-groups CI jobs exercise the parquet tests deterministically.
-  # The core-only `pip install .` job has no engine and skips those tests by design
-  # (see tests/RCA/log_pattern_recognition/test_indexer.py).
-  "pyarrow",
   # PDF parsing (dackar.RCA.doc_parsers.pdfParser). Compatible with spaCy 3.8 / pydantic v2.
   "marker-pdf",
   # Small spaCy model needed by RCA/ner/hybrid_ner/generators/nounphrase_generator.py
