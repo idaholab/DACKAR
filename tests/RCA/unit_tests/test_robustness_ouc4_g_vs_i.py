@@ -54,7 +54,6 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -68,13 +67,6 @@ for _p in (str(_RCA_ROOT), str(_TESTS_SHARED)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-for _mod in (
-    "neo4j", "py2neo", "chromadb",
-    "langchain_community", "langchain_community.vectorstores",
-    "langchain_community.embeddings",
-):
-    if _mod not in sys.modules:
-        sys.modules[_mod] = MagicMock()
 
 import pytest  # noqa: E402
 pytest.importorskip("run_helpers", reason="scenario shared helpers (tests/RCA/scenario/shared) arrive in MR #12")
