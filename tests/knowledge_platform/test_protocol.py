@@ -1,4 +1,7 @@
 """Phase-3 protocol: write intents, gate, envelope, journal and replay, on in-memory stores."""
+import json
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -145,7 +148,8 @@ def test_derived_concept_id_is_stable_and_artifacts_are_saved(plat):
     t1, t2 = derived_id("wo-v1", ["a", "b"], key="S:1"), derived_id("wo-v1", ["a", "b"], key="S:2")
     assert t1 != t2 and t1 == derived_id("wo-v1", ["b", "a"], key="S:1") and a == derived_id("recurrence-v1", ["a", "b", "x"], key="")
     path = plat.save_artifact("findings/profile.json", {"rows": 4})
-    assert path.endswith("artifacts/findings/profile.json")
+    assert Path(path).parts[-3:] == ("artifacts", "findings", "profile.json")   # either path separator
+    assert json.loads(Path(path).read_text()) == {"rows": 4}
 
 
 def test_node_fields_may_name_canonical_id_and_leave_columns_off_the_node(plat):
