@@ -15,6 +15,7 @@ Created on March, 2025
 # Use ":config initialNodeDisplay: 1000" to set the limit of nodes for display in Neo4j Browser
 
 
+import functools
 import json
 import math
 import numbers
@@ -24,13 +25,25 @@ from neo4j import GraphDatabase
 import logging
 logger = logging.getLogger(__name__)
 
-# Closed BFO category vocabulary: the meta-schema's bfo_category enum, read from
-# schemas/baseSchema.json so it keeps one source of truth. upsert_nodes_batch
-# uses it to remove a stale category label when a label's category changes.
-with open(Path(__file__).resolve().parent / "schemas" / "baseSchema.json", "r", encoding="utf-8") as _f:
-    _BFO_CATEGORIES = tuple(
-        json.load(_f)["properties"]["node"]["additionalProperties"]["properties"]["bfo_category"]["enum"]
-    )
+_BASE_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "baseSchema.json"
+
+
+@functools.lru_cache(maxsize=1)
+def _bfo_categories():
+    """Return the closed BFO category vocabulary (the meta-schema's bfo_category enum).
+
+    Read from ``schemas/baseSchema.json`` so the vocabulary keeps one source of
+    truth. Loaded on first use, not at import, matching
+    ``kg_schema_builder_workflow._load_base_schema``: a change to the
+    meta-schema's layout then breaks only the stale-label removal in
+    :meth:`Py2Neo.upsert_nodes_batch`, not every import of this module.
+
+    Returns:
+        tuple[str, ...]: the allowed category names.
+    """
+    with open(_BASE_SCHEMA_PATH, "r", encoding="utf-8") as f:
+        schema = json.load(f)
+    return tuple(schema["properties"]["node"]["additionalProperties"]["properties"]["bfo_category"]["enum"])
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -393,7 +406,7 @@ class Py2Neo:
                 # Drop any other category label left by an ingestion under an
                 # older schema version (e.g. causal_factor moved from
                 # disposition to process), never the node's own label.
-                stale = sorted(set(_BFO_CATEGORIES) - {safe_category, label})
+                stale = sorted(set(_bfo_categories()) - {safe_category, label})
                 if stale:
                     query += " REMOVE n" + "".join(f":`{c}`" for c in stale)
                 query += f" SET n:`{safe_category}`"

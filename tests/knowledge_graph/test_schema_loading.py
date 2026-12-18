@@ -440,6 +440,39 @@ def test_upsert_nodes_batch_removes_stale_category_labels():
     assert "REMOVE" not in by_label["widget"]
 
 
+def test_bfo_vocabulary_is_not_read_at_import():
+    """py2neo reads the BFO vocabulary from baseSchema.json on first use, not at
+    import, so a meta-schema layout change cannot break importing py2neo (and
+    with it kg_schema_builder_workflow). Run in a subprocess in which opening
+    baseSchema.json raises, so the module cache of this session is untouched."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import builtins\n"
+        "_open = builtins.open\n"
+        "def guarded(f, *a, **k):\n"
+        "    if str(f).endswith('baseSchema.json'):\n"
+        "        raise OSError('baseSchema.json opened at import')\n"
+        "    return _open(f, *a, **k)\n"
+        "builtins.open = guarded\n"
+        "import dackar.knowledge_graph.py2neo\n"
+        "import dackar.knowledge_graph.kg_schema_builder_workflow\n"
+    )
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True,
+        env={**__import__("os").environ, "PYTHONPATH": src},
+    )
+    assert result.returncode == 0, result.stderr[-800:]
+
+
+def test_bfo_vocabulary_matches_meta_schema():
+    from dackar.knowledge_graph.py2neo import _bfo_categories
+
+    assert set(_bfo_categories()) == set(_allowed_bfo_categories())
+
+
 def test_upsert_nodes_batch_rejects_unsafe_category():
     """A category that is not a safe Neo4j identifier is rejected (same guard the
     label/primary-key interpolation already uses), never interpolated raw."""
