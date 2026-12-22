@@ -19,13 +19,21 @@ Algorithm (weighted plotting position + linear interpolation)
 Two plotting positions are available (``quantile_method``):
 
 ``"weibull"`` (default, Hyndman-Fan type 6)
-    Point *i* sits at ``C_i / (W + W/n)``, with ``C_i`` the cumulative weight up
-    to and including point *i* and ``W`` the total weight.  With uniform
-    weights this is ``i / (n + 1)``, i.e. NumPy's ``method="weibull"``.  It is
-    the position with exact *predictive* coverage: a new job falls below the
-    i-th of n past durations with probability ``i / (n + 1)`` whatever the
-    distribution, so a P80 read this way covers about 80% of new jobs even for
-    the small analog samples typical here (D.4).
+    Point *i* sits at ``C_i / (W + w_i)``, with ``C_i`` the cumulative weight up
+    to and including point *i*, ``w_i`` its own weight and ``W`` the total
+    weight.  With uniform weights this is ``i / (n + 1)``, i.e. NumPy's
+    ``method="weibull"``; the positions always increase, and a lightly weighted
+    largest analog sits further below 1 than a heavily weighted one, so its
+    weight reaches the upper tail.  With uniform weights this is the position
+    with exact *predictive* coverage: a new job falls below the i-th of n past
+    durations with probability ``i / (n + 1)`` whatever the distribution.
+
+    That guarantee only holds where a plotting position exists.  The largest
+    analog sits at ``n / (n + 1)``, and above it the largest duration is
+    returned, so a P80 reaches its nominal coverage from 4 analogs and a P90
+    from 9.  With fewer, the estimate is the largest analog and covers about
+    ``n / (n + 1)`` of new jobs (with 3 analogs, 75% for both).  With unequal
+    weights the coverage is approximate.
 
 ``"hazen"`` (type 5, the previous default)
     Point *i* sits at ``(C_{i-1} + 0.5 w_i) / W``; uniform weights give
@@ -215,16 +223,10 @@ def _weighted_percentile(
     sorted_vals = [p[0] for p in pairs]
     sorted_w = [p[1] for p in pairs]
 
-    n = len(sorted_vals)
-    total = sum(sorted_w)
-    if total <= 0.0:
-        # Degenerate case: all zero weights → uniform
-        sorted_w = [1.0] * n
-        total = float(n)
-
-    # Validate non-negative weights.  Negative weights produce a non-monotone
-    # CDF and silently incorrect interpolation; raise early so callers are
-    # forced to fix the upstream source rather than receiving wrong percentiles.
+    # Validate non-negative weights before any fallback.  Negative weights
+    # produce a non-monotone CDF and silently incorrect interpolation; raise
+    # early so callers are forced to fix the upstream source rather than
+    # receiving wrong percentiles.
     if any(w < 0.0 for w in sorted_w):
         min_w = min(sorted_w)
         raise ValueError(
@@ -237,15 +239,28 @@ def _weighted_percentile(
     if method not in QUANTILE_METHODS:
         raise ValueError(f"method must be one of {QUANTILE_METHODS}; got {method!r}")
 
+    if sum(sorted_w) <= 0.0:
+        # Degenerate case: all zero weights -> uniform
+        sorted_w = [1.0] * len(sorted_vals)
+    else:
+        # A zero-weight point carries no evidence; drop it so it cannot set
+        # the clamp value at either end.
+        kept = [(v, w) for v, w in zip(sorted_vals, sorted_w) if w > 0.0]
+        sorted_vals = [v for v, _ in kept]
+        sorted_w = [w for _, w in kept]
+    n = len(sorted_vals)
+    total = sum(sorted_w)
+
     # Weighted plotting positions (see the module docstring).
     cdf: list[float] = []
     cumulative = 0.0
     if method == "weibull":
-        # Weighted analogue of i / (n + 1): C_i / (W + mean weight).
-        denom = total + total / n
+        # Weighted analogue of i / (n + 1): C_i / (W + w_i).  Increasing in i
+        # (C_i grows by w_i while W + w_i changes by w_i - w_{i-1}, and
+        # C_i <= W), and equal to i / (n + 1) for uniform weights.
         for w in sorted_w:
             cumulative += w
-            cdf.append(cumulative / denom)
+            cdf.append(cumulative / (total + w))
     else:
         # Hazen midpoint: (C_{i-1} + 0.5 w_i) / W, the analogue of (i - 0.5) / n.
         for w in sorted_w:

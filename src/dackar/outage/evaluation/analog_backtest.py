@@ -23,6 +23,12 @@ summary reports:
 ``n_no_analogs``
     Queries left with no analog (Stage D falls back to a prior; those estimates
     are excluded from the coverage figures and counted here).
+``n_single_analog``
+    Analog-based estimates resting on a single analog with a duration.  Their
+    P80/P90 come from Stage D's inflation of that one value, not from a
+    quantile, so they do not depend on the quantile method.
+``outage_order``
+    The outage order the replay used (see ``backtest_analogs``).
 
 Typical use, comparing configurations on the same history::
 
@@ -44,7 +50,9 @@ count).
 """
 from __future__ import annotations
 
+import datetime
 import logging
+import re
 import statistics
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -76,6 +84,50 @@ def _is_emergent(record: Mapping[str, Any]) -> bool:
 
 def _text(record: Mapping[str, Any]) -> str:
     return str(_get(record, "description", "raw_description", "description_raw") or "")
+
+
+_DATE_KEYS = ("actual_start", "planned_start", "start_date", "created_date", "date")
+
+
+def _date(record: Mapping[str, Any]) -> Optional[datetime.date]:
+    v = _get(record, *_DATE_KEYS)
+    if v is None:
+        return None
+    if isinstance(v, datetime.datetime):
+        return v.date()
+    if isinstance(v, datetime.date):
+        return v
+    try:
+        return datetime.date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _natural_key(outage_id: str):
+    """``RF-9`` before ``RF-10``: compare digit runs as numbers."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t)
+            for t in re.findall(r"\d+|\D+", outage_id)]
+
+
+def default_outage_order(records: Iterable[Mapping[str, Any]]) -> List[str]:
+    """Outage ids, oldest first.
+
+    By each outage's earliest record date (``actual_start``, ``planned_start``,
+    ``start_date``, ``created_date`` or ``date``) when every outage has one;
+    otherwise by id, comparing numbers as numbers (``RF-9`` before ``RF-10``).
+    Pass ``outage_order`` to ``backtest_analogs`` when neither is reliable.
+    """
+    first: Dict[str, Optional[datetime.date]] = {}
+    for r in records:
+        o = _outage(r)
+        d = _date(r)
+        if o not in first:
+            first[o] = d
+        elif d is not None and (first[o] is None or d < first[o]):
+            first[o] = d
+    if first and all(d is not None for d in first.values()):
+        return sorted(first, key=lambda o: (first[o], _natural_key(o)))
+    return sorted(first, key=_natural_key)
 
 
 def same_family(query: Mapping[str, Any], analog: Mapping[str, Any]) -> bool:
@@ -110,7 +162,9 @@ def backtest_analogs(
             ``stage_d_analogs.history_case``), each with an outage id.
         build: ``history -> HistoricalAnalogRetriever``; defaults to
             ``build_analog_retriever(history)`` (default config and scorers).
-        outage_order: Outage ids, oldest first.  Defaults to the sorted ids.
+        outage_order: Outage ids, oldest first.  Defaults to
+            ``default_outage_order(records)`` (record dates, else the ids
+            sorted with numbers compared as numbers).
         is_query: Which records of a held-out outage are estimated (default:
             emergent records).  Only records with a positive actual duration
             are used.  Records whose outage id is not in ``outage_order`` are
@@ -135,7 +189,7 @@ def backtest_analogs(
     if clean is not None:
         records = [{**r, "description": clean(_text(r))} for r in records]
     present = {_outage(r) for r in records}
-    order = list(outage_order) if outage_order else sorted(present)
+    order = list(outage_order) if outage_order else default_outage_order(records)
     missing = [o for o in order if o not in present]
     if len(missing) == len(order):
         raise ValueError(
@@ -157,7 +211,9 @@ def backtest_analogs(
         retriever = build(history)
         for q in queries:
             rows.append(_score_query(retriever, q, relevant, use_labels))
-    return {"rows": rows, "summary": summarize(rows)}
+    summary = summarize(rows)
+    summary["outage_order"] = order
+    return {"rows": rows, "summary": summary}
 
 
 def _score_query(retriever: Any, q: Mapping[str, Any], relevant, use_labels: bool) -> JsonDict:
@@ -178,7 +234,8 @@ def _score_query(retriever: Any, q: Mapping[str, Any], relevant, use_labels: boo
     out = retriever.retrieve(activity, intake, {"run_id": f"BACKTEST::{q['activity_id']}"})
     dist = out.get("duration_distribution") or {}
     analogs = out.get("analogs") or []
-    n_analogs = int((out.get("retrieval_summary") or {}).get("analog_count") or len(analogs))
+    summary = out.get("retrieval_summary") or {}
+    n_analogs = int(summary.get("analog_count") or len(analogs))
     n_relevant = sum(1 for a in analogs if relevant(q, a))
     return {
         "activity_id": str(q["activity_id"]),
@@ -188,6 +245,8 @@ def _score_query(retriever: Any, q: Mapping[str, Any], relevant, use_labels: boo
         "p80_hours": dist.get("p80_hours"),
         "p90_hours": dist.get("p90_hours"),
         "confidence_tier": dist.get("confidence_tier"),
+        "sample_size": dist.get("sample_size"),
+        "fallback_used": bool(summary.get("fallback_used")),
         "n_analogs": n_analogs,
         "n_relevant": n_relevant,
     }
@@ -206,6 +265,7 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> JsonDict:
         "n_queries": len(rows),
         "n_analog_based": len(based),
         "n_no_analogs": sum(1 for r in rows if r["n_analogs"] == 0),
+        "n_single_analog": sum(1 for r in based if r.get("sample_size") == 1),
         "coverage_p80": share(lambda r: r["actual_hours"] <= r["p80_hours"] + 1e-9),
         "coverage_p90": (
             round(sum(1 for r in p90_based if r["actual_hours"] <= r["p90_hours"] + 1e-9)

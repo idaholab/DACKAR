@@ -146,13 +146,21 @@ their P90, and 93% of the analogs are from the same component and task family.
 
 What it shows on this history:
 
-- **Weibull quantiles cover better than Hazen** (P80 coverage 81% against 76%
-  at threshold 0.60), as the theory predicts for small analog samples.
+- **Weibull and Hazen are close on this history.** P80 coverage is 81%
+  against 76% at threshold 0.60, but that gap is a single job, whose actual
+  20.5 h equals Weibull's P80 and is 0.05 h above Hazen's; the P80 pinball
+  loss is about the same (0.066 against 0.065). 8 of the 21 estimates rest on
+  one analog, where the quantile method has no effect. Weibull stays the
+  default because of its coverage on small samples in general (see
+  `distribution_fitter.py`), not because of this table.
 - **The paper's 0.35 threshold admits wrong-family analogs**: about a third of
   the analogs are from another family and P80 coverage drops to about 67%.
-- **BM25 and token overlap are about even.** The synthetic descriptions reuse
-  the same phrases across families, which is exactly where BM25 cannot help,
-  so the default stays token overlap until a backtest on plant history.
+- **BM25 gives the same P80 coverage as token overlap, with lower analog
+  precision and a higher P50 error** (precision 0.79 against 0.93 and P50
+  error 0.11 against 0.09 with the labels; precision 0.50 against 0.75
+  without them). The synthetic descriptions reuse the same phrases across
+  families, which is exactly where BM25 cannot help, so the default stays
+  token overlap until a backtest on plant history.
 
 The history is synthetic and 24 queries is small (one job moves a coverage
 figure by about 5 points): the table shows how to compare settings, not which

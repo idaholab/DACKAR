@@ -10,6 +10,7 @@ import pytest
 
 from dackar.outage.evaluation.analog_backtest import (
     backtest_analogs,
+    default_outage_order,
     pinball_loss,
     same_family,
     summarize,
@@ -92,6 +93,38 @@ class TestWeightedPercentile:
         vals = [_weighted_percentile(v, w, q) for q in qs]
         assert vals == sorted(vals)
 
+    def test_weight_of_the_largest_analog_reaches_the_tail(self):
+        """Review A1: a lightly weighted largest analog pulls the P80 less."""
+        v = [9.0, 10.0, 11.0, 12.0, 60.0]
+        p80 = [_weighted_percentile(v, [1, 1, 1, 1, w], 0.8) for w in (1.0, 0.2, 0.05, 0.001)]
+        assert p80 == sorted(p80, reverse=True)
+        assert p80[0] == pytest.approx(50.4)
+        assert p80[1] == pytest.approx(19.970, abs=1e-3)
+        assert p80[-1] < 12.1
+        # The P90 still interpolates toward the largest point; with weight
+        # 0.001 it is about 36 h, against 12 h without the job.
+        assert _weighted_percentile(v, [1, 1, 1, 1, 0.2], 0.9) < 60.0
+
+    def test_zero_weight_point_is_dropped(self):
+        v = [9.0, 10.0, 11.0, 12.0, 60.0]
+        for q in (0.1, 0.5, 0.8, 0.9):
+            assert _weighted_percentile(v, [1, 1, 1, 1, 0], q) == pytest.approx(
+                _weighted_percentile(v[:4], [1, 1, 1, 1], q))
+
+    def test_negative_weight_is_rejected_even_when_the_total_is_not_positive(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            _weighted_percentile([1.0, 2.0], [0.0, -1.0], 0.5)
+
+    def test_weibull_positions_increase_and_stay_below_one(self):
+        rng = np.random.default_rng(11)
+        for _ in range(300):
+            n = int(rng.integers(2, 9))
+            v = list(np.arange(1.0, n + 1))
+            w = list(rng.random(n) + 1e-3)
+            qs = [i / 50 for i in range(51)]
+            vals = [_weighted_percentile(v, w, q, method="weibull") for q in qs]
+            assert vals == sorted(vals)
+
     def test_invalid_method(self):
         with pytest.raises(ValueError):
             _weighted_percentile([1.0, 2.0], [1, 1], 0.5, method="linear")
@@ -110,6 +143,21 @@ class TestWeightedPercentile:
                 hits[m] += new <= _weighted_percentile(past, [1.0] * 10, 0.8, method=m)
         assert abs(hits["weibull"] / trials - 0.80) < 0.03
         assert hits["hazen"] < hits["weibull"]
+
+    @pytest.mark.parametrize("n", [2, 3, 4, 9])
+    def test_small_sample_coverage(self, n):
+        """Review A2: nominal P80 coverage from 4 analogs, P90 from 9; below
+        that the estimate is the largest analog and covers n / (n + 1)."""
+        rng = np.random.default_rng(100 + n)
+        trials = 6000
+        hits = {0.8: 0, 0.9: 0}
+        for _ in range(trials):
+            past = list(rng.lognormal(2.3, 0.5, n))
+            new = rng.lognormal(2.3, 0.5)
+            for q in hits:
+                hits[q] += new <= _weighted_percentile(past, [1.0] * n, q)
+        for q, h in hits.items():
+            assert h / trials == pytest.approx(min(q, n / (n + 1)), abs=0.025)
 
 
 class TestQuantileMethodWiring:
@@ -371,6 +419,37 @@ class TestBacktestMechanics:
         result = backtest_analogs(recs)
         assert [r["activity_id"] for r in result["rows"]] == ["Q2"]
 
+    def test_default_order_compares_numbers_as_numbers(self):
+        """Review A3: RF-9 is older than RF-10."""
+        recs = [{"outage_id": o} for o in ("RF-10", "RF-9", "RF-11", "RF-8")]
+        assert default_outage_order(recs) == ["RF-8", "RF-9", "RF-10", "RF-11"]
+
+    def test_default_order_follows_record_dates(self):
+        recs = [
+            {"outage_id": "2R24", "actual_start": "2021-03-02 08:00"},
+            {"outage_id": "1R25", "actual_start": "2022-10-01 00:00"},
+            {"outage_id": "1R25", "planned_start": "2022-09-28"},
+            {"outage_id": "2R25", "created_date": "2023-04-11"},
+        ]
+        assert default_outage_order(recs) == ["2R24", "1R25", "2R25"]
+
+    def test_default_order_falls_back_to_ids_when_a_date_is_missing(self):
+        recs = [{"outage_id": "RF-10", "actual_start": "2020-01-01"},
+                {"outage_id": "RF-9"}]
+        assert default_outage_order(recs) == ["RF-9", "RF-10"]
+
+    def test_backtest_uses_the_natural_order(self):
+        recs = [{**_HISTORY[0], "activity_id": f"Q{o}", "outage_id": o}
+                for o in ("RF-10", "RF-9")] + [{**r, "outage_id": "RF-8"} for r in _HISTORY]
+        result = backtest_analogs(recs)
+        assert result["summary"]["outage_order"] == ["RF-8", "RF-9", "RF-10"]
+        assert [r["outage_id"] for r in result["rows"]] == ["RF-9", "RF-10"]
+
+    def test_rows_carry_sample_size_and_fallback(self):
+        recs = _HISTORY + [{**_HISTORY[0], "activity_id": "Q2", "outage_id": "RF-2"}]
+        row = backtest_analogs(recs)["rows"][0]
+        assert row["sample_size"] == 2 and row["fallback_used"] is False
+
     def test_unknown_outage_order_is_rejected(self):
         with pytest.raises(ValueError, match="none of the outage ids"):
             backtest_analogs(_HISTORY, outage_order=["RF-17 prep", "RF-18 prep"])
@@ -402,9 +481,17 @@ class TestMillbrookBacktest:
         assert summary["coverage_p90"] == pytest.approx(0.857)
         assert summary["analog_precision"] == pytest.approx(0.927)
 
-    def test_weibull_covers_at_least_as_well_as_hazen(self, summary):
+    def test_replay_order_and_single_analog_count(self, summary):
+        assert summary["outage_order"] == ["RF-17", "RF-18", "RF-19", "RF-20", "RF-21", "RF-22"]
+        assert summary["n_single_analog"] == 8
+
+    def test_weibull_and_hazen_runs_are_comparable(self, summary):
+        """Smoke test (review A4): on this history the two methods differ by
+        one job, so this pins comparability, not that Weibull is better."""
         import backtest_analogs as bt
-        assert summary["coverage_p80"] >= bt.run(quantile_method="hazen")["summary"]["coverage_p80"]
+        hazen = bt.run(quantile_method="hazen")["summary"]
+        assert hazen["n_analog_based"] == summary["n_analog_based"] == 21
+        assert abs(summary["coverage_p80"] - hazen["coverage_p80"]) <= 1 / 21 + 1e-3
 
     def test_paper_threshold_admits_wrong_family_analogs(self, summary):
         import backtest_analogs as bt

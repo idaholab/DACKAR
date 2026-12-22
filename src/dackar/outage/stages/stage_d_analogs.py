@@ -272,8 +272,10 @@ class HistoricalAnalogConfig:
 
     quantile_method: str = "weibull"
     """Weighted plotting position for the analog percentiles: ``"weibull"``
-    (default; a P80 covers about 80% of new jobs even with few analogs) or
-    ``"hazen"`` (the previous default, slightly optimistic in the tails).
+    (default; with equal weights a P80 covers about 80% of new jobs from 4
+    analogs, a P90 90% from 9, and with fewer the estimate is the largest
+    analog) or ``"hazen"`` (the previous default, slightly optimistic in the
+    tails).
     Applied to the injected DistributionFitter and to the built-in fallback.
     See outage_uncertainty.uncertainty.distribution_fitter (D.4)."""
 
@@ -1619,7 +1621,8 @@ def build_analog_retriever(
             BM25 one model, fitted on ``history``, serves both the cheap
             pre-filter and the full similarity engine.  The default stays token
             overlap until a backtest on plant data shows BM25 is better; on the
-            synthetic Millbrook Unit 2 history the two are about even
+            synthetic Millbrook Unit 2 history BM25 gives the same P80 coverage
+            with lower analog precision and a higher P50 error
             (examples/outage/millbrook_u2/backtest_analogs.py).
         semantic_scorer: Defaults to ``EmbeddingSemanticScorer(embedder=None)``,
             which uses stored embeddings when records carry them and

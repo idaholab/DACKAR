@@ -70,8 +70,10 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
   treats as neutral.
 - **D. Analogs** (``stage_d_analogs``) — retrieve analogous historical
   activities.  Percentiles use the weighted Weibull plotting position by
-  default (``HistoricalAnalogConfig.quantile_method``), so a P80 covers about
-  80% of new jobs even with few analogs.  ``build_analog_retriever(history)``
+  default (``HistoricalAnalogConfig.quantile_method``).  With equal weights a
+  P80 then covers about 80% of new jobs from 4 analogs and a P90 about 90%
+  from 9; with fewer, the estimate is the largest analog.
+  ``build_analog_retriever(history)``
   assembles a retriever over history records, with token-overlap or BM25
   (``lexical="bm25"``) text similarity, and
   ``dackar.outage.evaluation.backtest_analogs`` replays a history in outage

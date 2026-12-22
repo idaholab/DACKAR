@@ -11,7 +11,7 @@ Run from the repository root::
     PYTHONPATH=src python examples/outage/millbrook_u2/backtest_analogs.py
 
 The history is synthetic and templated, and 24 queries is small (one job moves a
-coverage figure by about 4 points), so the table shows how to compare settings
+coverage figure by about 5 points), so the table shows how to compare settings
 rather than which setting is best; rerun it on plant history before changing
 defaults.
 """
