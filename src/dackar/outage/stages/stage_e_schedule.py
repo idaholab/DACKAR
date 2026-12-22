@@ -414,19 +414,31 @@ class ScheduleImpactAssessor:
         mc_seed = self._resolve_seed(run_id)
         engine_response: Optional[JsonDict] = None
         engine_note: Optional[str] = None
+        engine_warnings: List[str] = []
         if (
             not duration_unknown
             and self.schedule_engine is not None
             and self.config.use_schedule_engine
         ):
             try:
-                engine_response = self.schedule_engine.assess_insertion(
-                    self._build_engine_request(
-                        emergent_activity, insertion_point, duration_dist,
-                        duration_for_float, lead_hours, mc_seed,
-                    )
+                request = self._build_engine_request(
+                    emergent_activity, insertion_point, duration_dist,
+                    duration_for_float, lead_hours, mc_seed,
                 )
-                _engine.validate_response(engine_response)
+                engine_response = self.schedule_engine.assess_insertion(request)
+                engine_warnings = _engine.validate_response(
+                    engine_response,
+                    n_samples_requested=request["n_samples"],
+                    cpm_baseline_hours=schedule_network.baseline_cp_hours,
+                )
+                # Map the response inside the same try: any error here also
+                # falls back to the CPM calculation instead of escaping Stage E.
+                engine_cp_metrics = self._cp_metrics_from_engine(
+                    engine_response, schedule_network.baseline_cp_hours
+                )
+                engine_float_analysis = self._apply_resource_constrained_criticality(
+                    float_analysis, engine_cp_metrics
+                )
             except Exception as exc:  # noqa: BLE001 — fall back, but say so
                 LOGGER.warning(
                     "Stage E (run=%s): schedule engine failed (%s); using the "
@@ -438,12 +450,8 @@ class ScheduleImpactAssessor:
                 )
                 engine_response = None
         if engine_response is not None:
-            cp_metrics = self._cp_metrics_from_engine(
-                engine_response, schedule_network.baseline_cp_hours
-            )
-            float_analysis = self._apply_resource_constrained_criticality(
-                float_analysis, cp_metrics
-            )
+            cp_metrics = engine_cp_metrics
+            float_analysis = engine_float_analysis
         elif duration_unknown:
             LOGGER.warning(
                 "Stage E (run=%s): duration distribution unknown (type=%s, p50=None); "
@@ -519,7 +527,7 @@ class ScheduleImpactAssessor:
             "permit_lead_time": permit_lead_time,
             "confidence": confidence,
             "notes": (
-                self._engine_notes(engine_response, cp_metrics)
+                self._engine_notes(engine_response, cp_metrics) + engine_warnings
                 if engine_response is not None
                 else [
                     "cp_impact unavailable: the duration distribution was unknown, "
@@ -642,24 +650,35 @@ class ScheduleImpactAssessor:
 
         Float is a critical-path notion and can say "non-critical" for a job
         whose crews or equipment push the resource-constrained finish out.
-        The label is raised (never lowered): ``critical`` when the P50 finish
-        moves, ``near_critical`` when only the P90 does.
+        The label is raised (never lowered):
+
+        - ``critical`` when the P50 finish moves;
+        - ``unknown`` when the P50 is not reached (incomplete samples): the
+          finish cannot be estimated, so the job must not read as safe;
+        - ``near_critical`` when only the P90 moves, or when the P80 or P90 is
+          not reached because some samples could not finish.
         """
         fa = dict(float_analysis)
         base = cp_metrics.get("baseline_cp_hours")
         drag = cp_metrics.get("cp_drag_hours")
+        p80 = cp_metrics.get("p80_cp_hours")
         p90 = cp_metrics.get("p90_cp_hours")
-        order = {"non_critical": 0, "near_critical": 1, "critical": 2}
+        incomplete = int(cp_metrics.get("n_incomplete_samples") or 0)
+        order = {"non_critical": 0, "near_critical": 1, "unknown": 2, "critical": 3}
         current = fa.get("criticality_label", "non_critical")
         target = current
-        if drag is not None and drag > _FLOAT_EPSILON:
+        if cp_metrics.get("estimated_new_cp_hours") is None:
+            target = "unknown"
+        elif drag is not None and drag > _FLOAT_EPSILON:
             target = "critical"
+        elif incomplete > 0 and (p80 is None or p90 is None):
+            target = "near_critical"
         elif base is not None and p90 is not None and p90 - base > _FLOAT_EPSILON:
             target = "near_critical"
         if order.get(target, 0) > order.get(current, 0):
             fa["criticality_label"] = target
             fa["criticality_basis"] = "resource_constrained"
-            if target == "critical":
+            if target in ("critical", "unknown"):
                 fa["is_critical_path_impact"] = True
         else:
             fa["criticality_basis"] = "cpm_float"

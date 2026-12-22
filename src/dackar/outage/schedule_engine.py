@@ -72,6 +72,7 @@ would.
 from __future__ import annotations
 
 import math
+import numbers
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 import numpy as np
@@ -86,6 +87,13 @@ RESPONSE_REQUIRED_KEYS = (
     "finish_hours", "emergent_criticality", "n_samples", "n_incomplete",
 )
 
+RESPONSE_METHODS = ("resource_constrained_monte_carlo", "cpm_monte_carlo", "cpm_3scenario")
+"""Values accepted for ``method`` (the ``cp_impact.method`` enum of
+``schedule_impact_assessment.json``)."""
+
+# Tolerance for comparing finishes in hours.
+_HOURS_TOLERANCE = 1e-6
+
 # Standard-normal quantile at 0.80 (lognormal fit from P50 and P80).
 _Z80 = 0.8416212335729143
 
@@ -98,14 +106,112 @@ class ScheduleImpactEngine(Protocol):
         """Return the response described in the module docstring."""
 
 
-def validate_response(response: Mapping[str, Any]) -> None:
-    """Raise ``ValueError`` if an engine response lacks a required field."""
+def _check_number(name: str, value: Any, *, minimum: Optional[float] = None,
+                  maximum: Optional[float] = None, allow_none: bool = False) -> None:
+    """Raise ``ValueError`` unless ``value`` is a finite number in range."""
+    if value is None:
+        if allow_none:
+            return
+        raise ValueError(f"{name} is null")
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{name} must be a number; got {value!r}")
+    if not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be finite; got {value!r}")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be >= {minimum}; got {value!r}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be <= {maximum}; got {value!r}")
+
+
+def validate_response(
+    response: Mapping[str, Any],
+    *,
+    n_samples_requested: Optional[int] = None,
+    cpm_baseline_hours: Optional[float] = None,
+) -> List[str]:
+    """Check an engine response before Stage E uses it.
+
+    Args:
+        response: The engine's response (see the module docstring).
+        n_samples_requested: Samples Stage E asked for; fewer is reported.
+        cpm_baseline_hours: Unconstrained critical-path length of the plan; a
+            resource-constrained baseline shorter than it is reported.
+
+    Returns:
+        Warnings for responses that are usable but worth a note (fewer
+        samples than requested, a baseline shorter than the critical path).
+
+    Raises:
+        ValueError: The response cannot be used: a required field is missing,
+            has the wrong type, is not finite or out of range, the finish
+            percentiles are out of order, ``n_incomplete`` exceeds
+            ``n_samples``, ``method`` is not a known value, or ``notes`` is
+            not a list of strings.  Stage E then falls back to its CPM
+            calculation and says why.
+    """
+    if not isinstance(response, Mapping):
+        raise ValueError(f"schedule engine response must be a mapping; got {type(response).__name__}")
     missing = [k for k in RESPONSE_REQUIRED_KEYS if k not in response]
     if missing:
         raise ValueError(f"schedule engine response is missing {missing}")
     finish = response["finish_hours"]
     if not isinstance(finish, Mapping) or not {"p50", "p80", "p90"} <= set(finish):
         raise ValueError("schedule engine response.finish_hours needs p50, p80 and p90")
+    if not isinstance(response["engine"], str):
+        raise ValueError(f"engine must be a string; got {response['engine']!r}")
+    if response["method"] not in RESPONSE_METHODS:
+        raise ValueError(f"method must be one of {RESPONSE_METHODS}; got {response['method']!r}")
+
+    _check_number("baseline_finish_hours", response["baseline_finish_hours"], minimum=0.0)
+    _check_number("planned_finish_hours", response["planned_finish_hours"], minimum=0.0,
+                  allow_none=True)
+    for q in ("p50", "p80", "p90"):
+        _check_number(f"finish_hours.{q}", finish[q], minimum=0.0, allow_none=True)
+    reached = [(q, float(finish[q])) for q in ("p50", "p80", "p90") if finish[q] is not None]
+    for (qa, a), (qb, b) in zip(reached, reached[1:]):
+        if a > b + _HOURS_TOLERANCE:
+            raise ValueError(f"finish_hours.{qa} ({a}) is above finish_hours.{qb} ({b})")
+    # A percentile that is not reached cannot be followed by one that is.
+    seen_null = False
+    for q in ("p50", "p80", "p90"):
+        if finish[q] is None:
+            seen_null = True
+        elif seen_null:
+            raise ValueError(f"finish_hours.{q} is set although a lower percentile is null")
+    _check_number("emergent_criticality", response["emergent_criticality"],
+                  minimum=0.0, maximum=1.0)
+    _check_number("probability_of_meeting_baseline",
+                  response.get("probability_of_meeting_baseline"),
+                  minimum=0.0, maximum=1.0, allow_none=True)
+
+    n_samples, n_incomplete = response["n_samples"], response["n_incomplete"]
+    for name, value in (("n_samples", n_samples), ("n_incomplete", n_incomplete)):
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise ValueError(f"{name} must be an integer; got {value!r}")
+    if n_samples < 1:
+        raise ValueError(f"n_samples must be >= 1; got {n_samples}")
+    if not 0 <= n_incomplete <= n_samples:
+        raise ValueError(f"n_incomplete must be in [0, n_samples]; got {n_incomplete}")
+    notes = response.get("notes")
+    if notes is not None and not (
+        isinstance(notes, (list, tuple)) and all(isinstance(n, str) for n in notes)
+    ):
+        raise ValueError("notes must be a list of strings")
+
+    warnings: List[str] = []
+    if n_samples_requested is not None and n_samples < n_samples_requested:
+        warnings.append(
+            f"The schedule engine ran {n_samples} samples, fewer than the "
+            f"{n_samples_requested} requested."
+        )
+    base = float(response["baseline_finish_hours"])
+    if cpm_baseline_hours is not None and base < float(cpm_baseline_hours) - _HOURS_TOLERANCE:
+        warnings.append(
+            f"The engine's resource-constrained baseline ({base:.2f} h) is shorter "
+            f"than the unconstrained critical path ({float(cpm_baseline_hours):.2f} h); "
+            "check that the engine loaded the same plan version."
+        )
+    return warnings
 
 
 # ---------------------------------------------------------------------------

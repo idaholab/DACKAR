@@ -171,7 +171,8 @@ class RecommendationSynthesizer:
         )
         analyst_review = self._determine_analyst_review(
             decision_status, intake_result, historical_analogs,
-            insertion_options, attention_flags
+            insertion_options, attention_flags,
+            schedule_impact_assessment=schedule_impact_assessment,
         )
         validation_status = self._compute_validation_status(
             evidence_chain, regulatory_flags, historical_analogs
@@ -397,7 +398,8 @@ class RecommendationSynthesizer:
         if float_analysis.get("criticality_label") == "critical":
             flags.append(_FLAG_CP_IMPACT)
 
-        # CP impact could not be computed (Stage E: unknown duration distribution)
+        # CP impact could not be computed (Stage E: unknown duration, or the
+        # schedule engine's samples could not finish)
         if (schedule_impact.get("cp_impact") or {}).get("cp_impact_unavailable"):
             flags.append(_FLAG_CP_UNAVAILABLE)
 
@@ -502,7 +504,8 @@ class RecommendationSynthesizer:
                 zero_analogs=analog_count == 0,
             )
             conclusion = (
-                f"Escalate to management — {_policy.escalation_reason_text(reason)}. "
+                f"Escalate to management — "
+                f"{_policy.escalation_reason_text_for(reason, schedule_impact)}. "
                 "Management review required before action."
             )
             if analog_count == 0:
@@ -926,6 +929,7 @@ class RecommendationSynthesizer:
         historical_analogs: JsonDict,
         insertion_options: JsonDict,
         attention_flags: List[str],
+        schedule_impact_assessment: Optional[JsonDict] = None,
     ) -> JsonDict:
         """Determine whether analyst review is required before acting.
 
@@ -966,8 +970,9 @@ class RecommendationSynthesizer:
             reasons.append("critical-path impact flagged — verify schedule risk before acting")
         # PR#77 [0]: CP impact could not be computed — don't let it read as zero.
         if _FLAG_CP_UNAVAILABLE in attention_flags:
+            cause = _policy.cp_unavailable_cause(schedule_impact_assessment)
             reasons.append(
-                "critical-path impact could not be computed (unknown duration) — "
+                f"critical-path impact could not be computed ({cause}) — "
                 "schedule risk is unquantified; analyst review required"
             )
         if _FLAG_DISPLACED_REGULATORY in attention_flags:

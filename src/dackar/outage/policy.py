@@ -148,3 +148,54 @@ def escalation_reason_text(reason: str, lco_status_value: str = "") -> str:
         status = reason[len("lco_clock_"):]
         return f"the LCO action-level clock is '{status}' and requires licensing review"
     return ESCALATION_REASON_TEXT.get(reason, ESCALATION_REASON_TEXT["unknown"])
+
+
+# Why Stage E could not compute the critical-path impact
+# (cp_impact.cp_impact_unavailable_reason) -> short cause for the texts.
+_CP_UNAVAILABLE_CAUSES: Mapping[str, str] = {
+    "duration_distribution_unknown": "unknown duration",
+    "resource_constrained_samples_incomplete": (
+        "the plan could not finish with the job inserted in most "
+        "resource-constrained samples"
+    ),
+}
+
+
+def cp_unavailable_cause(schedule_impact: Optional[Mapping[str, Any]]) -> str:
+    """Short cause for an unavailable critical-path impact, for the texts.
+
+    Args:
+        schedule_impact: The Stage E assessment (may be None).
+
+    Returns:
+        ``"unknown duration"`` (also the default for an unrecorded reason), or
+        the resource-constrained cause when the engine's samples could not
+        finish (``resource_constrained_samples_incomplete``).
+    """
+    reason = ((schedule_impact or {}).get("cp_impact") or {}).get(
+        "cp_impact_unavailable_reason"
+    )
+    return _CP_UNAVAILABLE_CAUSES.get(reason or "", _CP_UNAVAILABLE_CAUSES[
+        "duration_distribution_unknown"])
+
+
+def escalation_reason_text_for(
+    reason: str, schedule_impact: Optional[Mapping[str, Any]] = None
+) -> str:
+    """:func:`escalation_reason_text`, naming the actual cause when the
+    critical-path impact is unavailable.
+
+    Args:
+        reason: An :func:`escalation_reason` code.
+        schedule_impact: The Stage E assessment, used for
+            ``cp_impact_unavailable``.
+
+    Returns:
+        The human-readable clause.
+    """
+    if reason == "cp_impact_unavailable":
+        return (
+            f"critical-path impact could not be computed "
+            f"({cp_unavailable_cause(schedule_impact)}); schedule risk is unquantified"
+        )
+    return escalation_reason_text(reason)

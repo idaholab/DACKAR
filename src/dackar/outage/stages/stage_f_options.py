@@ -346,7 +346,8 @@ class InsertionOptionGenerator:
                         float(option.get("confidence") or 0.0), _CP_UNAVAILABLE_CONFIDENCE_CAP
                     )
                     note = (" Critical-path impact could not be computed "
-                            "(unknown duration); schedule risk is unquantified.")
+                            f"({_policy.cp_unavailable_cause(schedule_impact_assessment)}); "
+                            "schedule risk is unquantified.")
                     option["rationale"] = (option.get("rationale") or "") + note
 
         # D.5 follow-up: with no similar past jobs Stage D's estimate is
