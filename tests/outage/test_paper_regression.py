@@ -24,10 +24,10 @@ Known deviations from the paper
    The paper's figure predates the fix (#74, Oct 2026) that conditions the
    second factor of Eq. 2 on the cycles with a degradation CR, as Eq. 2 is
    written.  1.0 is the Eq. 2 value; the tier (SME-INFORMED) is unchanged.
-2. Scenario 3 (zero analogs): the paper reports no duration estimate ("—"),
-   while the code still returns a population fallback p80.  Item D.5 (the
-   zero-analog rule) removes it for non-critical, non-regulatory work; the
-   strict xfail below turns red once D.5 lands, as a reminder to drop it.
+2. Scenario 3 (zero analogs): the paper reports no duration estimate ("—").
+   With the zero-analog rule (D.5) the recommendation presents none on
+   MONITOR; Stage D still carries the planned-duration fallback internally,
+   labelled reference-only, because Stage E needs a duration.
 
 Not reproduced
 --------------
@@ -122,12 +122,35 @@ def test_snubber_float_remaining_after_insertion(execution_results):
     assert fa["remaining_float_after"] == pytest.approx(TABLE_3["SCENARIO_SNUBBER_EXT"]["remaining_float"])
 
 
-@pytest.mark.xfail(strict=True, reason="D.5: the zero-analog rule removes the fallback "
-                                       "estimate for non-critical, non-regulatory work")
 def test_zero_analog_case_has_no_estimate(execution_results):
-    # Table 3 reports no p80 ("—") for the zero-analog scenario.
+    # Table 3 reports no p80 ("—") for the zero-analog scenario.  Under the
+    # zero-analog rule (D.5) the recommendation presents no estimate on
+    # MONITOR; Stage D keeps its planned-duration fallback, labelled
+    # reference-only, for Stage E.
+    rec = execution_results["SCENARIO_UNKNOWN_COMPONENT"]["recommendation"]
+    assert rec["decision_status"] == "MONITOR"
+    assert rec["history_summary"]["duration_p80_hours"] is None
+    assert rec["executive_summary"]["duration_p50_hours"] is None
     dd = execution_results["SCENARIO_UNKNOWN_COMPONENT"]["analogs"]["duration_distribution"]
-    assert dd.get("p80_hours") is None
+    assert dd["reference_only"] is True
+
+
+def test_zero_analog_on_the_critical_path_escalates():
+    # D.5, critical case: the same zero-analog scenario, but the job lands on
+    # the critical path.  No automatic PROCEED: ESCALATE, with the fallback
+    # shown as reference only.
+    import copy
+    scenario = copy.deepcopy(demo_scenarios.SCENARIO_UNKNOWN_COMPONENT)
+    fa = scenario["schedule_impact"]["float_analysis"]
+    fa.update(criticality_label="critical", is_critical_path_impact=True,
+              available_float_before_hours=0.0, remaining_float_after_hours=0.0)
+    scenario["schedule_impact"]["cp_impact"].update(cp_drag_hours=6.0)
+    rec = demo_scenarios.run_pipeline(scenario)["recommendation"]
+    assert rec["decision_status"] == "ESCALATE"
+    assert rec["executive_summary"]["duration_reference_only"] is True
+    assert rec["history_summary"]["duration_p80_hours"] is not None
+    assert any(e["source_type"] == "reference_estimate" for e in rec["evidence_chain"])
+    assert rec["analyst_review"]["required"] is True
 
 
 # ---------------------------------------------------------------------------

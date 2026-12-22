@@ -679,15 +679,15 @@ class TestDetermineDecisionStatus:
 
     def test_n5_monitor_blocked_when_criticality_is_critical(self):
         """N5 fix: critical path activity must not be demoted to MONITOR even with
-        zero analogs and low_confidence.  MONITOR is only for non-critical activities
-        where 'watch and wait' is acceptable."""
+        zero analogs and low_confidence.  Under the zero-analog rule (D.5) it is
+        not an automatic PROCEED either: it escalates for analyst review."""
         opt = _option("insert_now", cp_impact_hours=0.0)
         result = self._call(
             opt, dist_tier="low_confidence", analog_count=0,
             criticality_label="critical",
         )
-        assert result == "PROCEED", (
-            "Critical path activity with no analogs must be PROCEED (act, do not watch)"
+        assert result == "ESCALATE", (
+            "Critical path activity with no analogs must ESCALATE (D.5), not PROCEED"
         )
 
     def test_n5_monitor_not_blocked_for_non_critical(self):
@@ -3316,3 +3316,103 @@ class TestSafetyClassificationDeferGate:
         opt = gen._generate_defer({"activity_id": "A1"}, intake, _schedule_impact())
         assert opt["feasible"] is False
         assert "safety" in opt["infeasibility_reason"].lower()
+
+
+# ===========================================================================
+# Zero-analog rule (D.5): never an automatic PROCEED or DEFER without analogs
+# ===========================================================================
+
+class TestZeroAnalogRule:
+    """No similar past jobs → non-critical work: MONITOR with no estimate;
+    critical or regulatory work: ESCALATE with the estimate as reference only."""
+
+    @staticmethod
+    def _reference_analogs():
+        ha = _analogs(p50=4.0, p80=5.2, confidence_tier="low_confidence",
+                      analog_count=0, fallback_used=True)
+        ha["analogs"] = []
+        ha["duration_distribution"].update(
+            distribution_type="point_prior", p90_hours=6.0,
+            reference_only=True, estimate_basis="planned_duration")
+        return ha
+
+    def _decide(self, option_type, criticality_label="non_critical", **intake):
+        return _synth()._determine_decision_status(
+            _option(option_type), _intake_result(**intake), self._reference_analogs(), {},
+            schedule_impact_assessment=_schedule_impact(criticality_label=criticality_label),
+        )
+
+    @pytest.mark.parametrize("option_type", [
+        "insert_now", "defer_to_post_outage", "add_contingency_buffer",
+        "parallel_execution", "scope_reduction",
+    ])
+    def test_non_critical_is_monitor_whatever_stage_f_recommends(self, option_type):
+        assert self._decide(option_type) == "MONITOR"
+
+    @pytest.mark.parametrize("criticality_label", ["critical", "near_critical"])
+    @pytest.mark.parametrize("option_type", ["insert_now", "defer_to_post_outage"])
+    def test_critical_or_near_critical_escalates(self, option_type, criticality_label):
+        assert self._decide(option_type, criticality_label=criticality_label) == "ESCALATE"
+
+    @pytest.mark.parametrize("option_type", ["insert_now", "defer_to_post_outage"])
+    def test_regulatory_escalates(self, option_type):
+        assert self._decide(option_type, has_regulatory=True) == "ESCALATE"
+
+    def test_running_lco_clock_escalates(self):
+        assert self._decide("defer_to_post_outage", lco_clock_status="unknown") == "ESCALATE"
+
+    def test_rule_does_not_apply_with_analogs(self):
+        ha = _analogs(analog_count=3, confidence_tier="sme_informed")
+        result = _synth()._determine_decision_status(
+            _option("defer_to_post_outage"), _intake_result(), ha, {},
+            schedule_impact_assessment=_schedule_impact(),
+        )
+        assert result == "DEFER"
+
+    def test_no_feasible_option_stays_inconclusive(self):
+        result = _synth()._determine_decision_status(
+            None, _intake_result(), self._reference_analogs(), {},
+            schedule_impact_assessment=_schedule_impact(),
+        )
+        assert result == "INCONCLUSIVE"
+
+    def test_monitor_withholds_the_estimate(self):
+        synth, ha = _synth(), self._reference_analogs()
+        summary = synth._build_executive_summary(
+            "MONITOR", _option("insert_now"), "low_confidence", [], ha, _schedule_impact())
+        history = synth._build_history_summary(ha, {}, decision_status="MONITOR")
+        assert summary["duration_p50_hours"] is None
+        assert history["duration_p50_hours"] is None and history["duration_p80_hours"] is None
+        assert summary["duration_reference_only"] and history["duration_reference_only"]
+        assert "no duration estimate" in summary["primary_conclusion"]
+        chain = synth._assemble_evidence_chain({}, ha, _schedule_impact(), {},
+                                               decision_status="MONITOR")
+        assert not any(e["source_type"] == "reference_estimate" for e in chain)
+
+    def test_escalate_shows_the_estimate_as_reference_only(self):
+        synth, ha = _synth(), self._reference_analogs()
+        schedule = _schedule_impact(criticality_label="critical")
+        summary = synth._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [], ha, schedule,
+            intake_result=_intake_result())
+        history = synth._build_history_summary(ha, {}, decision_status="ESCALATE")
+        assert summary["duration_p50_hours"] == 4.0 and summary["duration_reference_only"]
+        assert history["duration_p80_hours"] == 5.2 and history["duration_reference_only"]
+        assert "no similar past jobs" in summary["primary_conclusion"].lower()
+        assert "reference estimate only" in summary["primary_conclusion"]
+        chain = synth._assemble_evidence_chain({}, ha, schedule, {},
+                                               decision_status="ESCALATE")
+        ref = [e for e in chain if e["source_type"] == "reference_estimate"]
+        assert len(ref) == 1 and ref[0]["supports"] is False
+        assert "Reference only" in ref[0]["snippet"]
+
+    def test_escalation_reason_names_the_missing_analogs(self):
+        from dackar.outage import policy
+        reason = policy.escalation_reason(
+            _intake_result(), _schedule_impact(criticality_label="critical"),
+            option_type="insert_now", zero_analogs=True)
+        assert reason == "no_analogs"
+        assert "no similar past jobs" in policy.escalation_reason_text(reason)
+        # More specific causes still come first.
+        assert policy.escalation_reason(
+            _intake_result(has_regulatory=True), {}, zero_analogs=True) == "regulatory_constraint"

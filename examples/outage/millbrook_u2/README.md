@@ -52,9 +52,10 @@ N = 5 training outages).
 RF-22 also has emergent work on 2AFW-V-033A, an AFW drain valve that is not in
 the component list (no history, no analogs).
 
-The D.5, D.8, D.10 and D.11 rows are the acceptance cases for those
+The D.8, D.10 and D.11 rows are the acceptance cases for those
 risk-platform plan items: `tests/outage/test_millbrook_u2.py` has a strict
-xfail for each that turns red when the item lands.
+xfail for each that turns red when the item lands. D.5 (the zero-analog rule)
+is implemented; the AFW drain-valve scenario below is its acceptance case.
 
 ## Execution scenarios
 
@@ -62,7 +63,7 @@ xfail for each that turns red when the item lands.
 |---|---|---|---|
 | `RCP1_SEAL_LEAK` | 2RCS-P-001A, TS 3.4.13 | T11 RCS leak check | ESCALATE, 5 analogs, 51 h drag |
 | `SNUBBER_SCOPE` | 2RCS-S-014A | T28 containment isolation valve test | DEFER, 3 analogs |
-| `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T56 CCW return to service | DEFER, 0 analogs (D.5 target: MONITOR) |
+| `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T56 CCW return to service | MONITOR, 0 analogs, no estimate shown (D.5) |
 
 - **Stage B** uses the component's CR and WO history from the dataset.
 - **Stage D** gets the training-outage emergent jobs on components of the same

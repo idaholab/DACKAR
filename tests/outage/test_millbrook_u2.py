@@ -26,9 +26,9 @@ and say why.
 Acceptance tests for the Phase 1-D items
 ----------------------------------------
 Components in the dataset exercise specific planned changes (risk platform
-plan, items D.5, D.8, D.10 and D.11).  Each has a strict xfail that describes
-the intended behavior; it turns red when the item lands, as a reminder to drop
-the marker and update the pinned register.
+plan, items D.5, D.8, D.10 and D.11).  Each open item has a strict xfail that
+describes the intended behavior; it turns red when the item lands, as a
+reminder to drop the marker and update the pinned values.
 
 - D.8  (2FWS-P-001A, rs 0.4; 2CCW-P-001A, rs 0.2): one emergent outage and no
   escalating trend should be listed as MONITOR, not SME-INFORMED.
@@ -37,8 +37,9 @@ the marker and update the pinned register.
 - D.11 (2AFW-P-001A): a burst of degradation CRs in RF-18 that has died out
   should not read as a rising frequency; today the slope compares only the
   first two training cycles.
-- D.5  (AFW_DRAIN_VALVE): zero analogs, non-critical, non-regulatory work
-  should give MONITOR with no duration estimate; today it gives DEFER.
+- D.5  (AFW_DRAIN_VALVE): implemented.  Zero analogs on non-critical,
+  non-regulatory work gives MONITOR with no duration estimate presented
+  (previously an automatic DEFER with a 5.2 h estimate).
 """
 from __future__ import annotations
 
@@ -241,7 +242,7 @@ SCENARIOS = {
         emergence_type="scope_expansion", regulatory=False,
         criticality="non_critical", cp_drag=0.0, remaining_float=166.5),
     "AFW_DRAIN_VALVE": dict(
-        decision="DEFER", analogs=0, p80=5.2, tier="low_confidence",
+        decision="MONITOR", analogs=0, p80=5.2, tier="low_confidence",
         emergence_type="truly_unplanned", regulatory=False,
         criticality="non_critical", cp_drag=0.0, remaining_float=206.8),
 }
@@ -290,15 +291,15 @@ def test_analogs_come_from_the_generated_history(execution_results):
     assert ids == history
 
 
-@pytest.mark.xfail(strict=True, reason="D.5: zero analogs on non-critical, non-regulatory "
-                                       "work gives MONITOR, never an automatic DEFER")
-def test_d5_zero_analog_is_monitor(execution_results):
-    rec = execution_results["AFW_DRAIN_VALVE"]["recommendation"]
+def test_d5_zero_analog_is_monitor_with_no_estimate(execution_results):
+    # D.5: zero analogs on non-critical, non-regulatory work gives MONITOR,
+    # never an automatic DEFER, and no duration estimate is presented.  Stage
+    # D keeps a planned-duration reference (Stage E still needs a duration to
+    # size the schedule impact), labelled reference-only.
+    res = execution_results["AFW_DRAIN_VALVE"]
+    rec = res["recommendation"]
     assert rec["decision_status"] == "MONITOR"
-
-
-@pytest.mark.xfail(strict=True, reason="D.5: no duration estimate without analogs for "
-                                       "non-critical, non-regulatory work")
-def test_d5_zero_analog_has_no_estimate(execution_results):
-    dd = execution_results["AFW_DRAIN_VALVE"]["analogs"]["duration_distribution"]
-    assert dd.get("p80_hours") is None
+    assert rec["executive_summary"]["duration_p50_hours"] is None
+    assert rec["history_summary"]["duration_p80_hours"] is None
+    dd = res["analogs"]["duration_distribution"]
+    assert dd["reference_only"] is True and dd["estimate_basis"] == "planned_duration"

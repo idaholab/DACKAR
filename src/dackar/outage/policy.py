@@ -83,13 +83,18 @@ def escalation_reason(
     cp_drag_hours: Optional[float] = None,
     cp_escalate_threshold_hours: Optional[float] = None,
     no_options: bool = False,
+    zero_analogs: bool = False,
 ) -> str:
     """Return a machine code naming WHY a decision escalated.
 
     Checked in the same priority order the decision uses, so the executive
     summary can state the actual cause instead of always blaming CP drag:
         no_options | regulatory_constraint | lco_clock_<status> |
-        cp_impact_unavailable | cp_drag_threshold | escalate_option | unknown
+        cp_impact_unavailable | no_analogs | escalate_option |
+        cp_drag_threshold | unknown
+
+    ``zero_analogs`` marks the zero-analog rule (D.5): no similar past jobs
+    for work that is on or near the critical path.
     """
     if no_options:
         return "no_options"
@@ -101,6 +106,8 @@ def escalation_reason(
     cp = (schedule_impact or {}).get("cp_impact") or {}
     if cp.get("cp_impact_unavailable"):
         return "cp_impact_unavailable"
+    if zero_analogs:
+        return "no_analogs"
     if option_type == "escalate_to_management":
         return "escalate_option"
     if (
@@ -123,6 +130,10 @@ ESCALATION_REASON_TEXT: Mapping[str, str] = {
     "cp_impact_unavailable": (
         "critical-path impact could not be computed (unknown duration); schedule "
         "risk is unquantified"
+    ),
+    "no_analogs": (
+        "no similar past jobs exist for work on or near the critical path, so the "
+        "duration cannot be estimated from evidence"
     ),
     "cp_drag_threshold": "critical-path drag exceeds the auto-escalation threshold",
     "escalate_option": "the recommended option is an explicit escalation",
