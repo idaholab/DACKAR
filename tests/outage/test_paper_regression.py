@@ -2,21 +2,32 @@
 Regression test: the published results of the PHM outage paper.
 
 Mandelli & Wang, "Data-driven prognostics for nuclear outage emergent work"
-(PHM Society, 2026).  This module pins the paper's reported outcomes that the
-code reproduces from data in this repository, so a change to the analytics
-that alters them fails here and has to be made on purpose (update the expected
-value in the same commit and say why).
+(PHM Society, 2026).  This module pins the paper's reported outcomes, so a
+change to the analytics that alters them fails here and has to be made on
+purpose (update the expected value in the same commit and say why).
 
 What is pinned
 --------------
+Computed by the code from data in this repository:
+
 - Table 3 and Fig. 3 (execution pipeline, ``unexpected_act_workflow_1``): the
-  decision, analog count, p80, confidence tier, emergence type, regulatory
-  flag, criticality, critical-path drag and remaining float for the three
-  holdout scenarios.
+  decision, p80, confidence tier, emergence type and regulatory flag for the
+  three holdout scenarios.
 - Fig. 4 (planning pipeline, ``unexpected_act_workflow_2``): the RF-22 risk
   register on the 5-component RHR dataset (training outages RF-20 and RF-21):
   ranking, tiers, trend labels, risk scores (Eq. 2) and the ground-truth
   comparison.
+
+Scenario fixtures, not computed (pinned so the paper's inputs stay as
+published):
+
+- Criticality, critical-path drag and remaining float.  Without
+  ``schedule_data_root`` and LOGOS, Stage E returns each scenario's pre-built
+  ``schedule_impact`` artifact (``demo_scenarios.py``), so these values are
+  read back, not recomputed.
+- Analog counts (5 / 5 / 0).  They equal the number of analogs in each
+  scenario's fixture list, so the test only checks that Stage D's threshold
+  drops none of them.
 
 Known deviations from the paper
 -------------------------------
@@ -89,6 +100,7 @@ class TestTable3:
         assert rec["decision_status"] == TABLE_3[scenario]["decision"]
 
     def test_analog_count(self, execution_results, scenario):
+        # Equals the fixture list length: checks that no analog is filtered out.
         analogs = execution_results[scenario]["analogs"]["analogs"]
         assert len(analogs) == TABLE_3[scenario]["analogs"]
 
@@ -111,13 +123,16 @@ class TestTable3:
         assert intake["has_regulatory_constraint"] is TABLE_3[scenario]["regulatory"]
 
     def test_criticality_and_cp_drag(self, execution_results, scenario):
+        # Fixture values: Stage E returns the scenario's pre-built artifact
+        # (see the module docstring).
         schedule = execution_results[scenario]["schedule"]
         assert schedule["float_analysis"]["criticality_label"] == TABLE_3[scenario]["criticality"]
         assert schedule["cp_impact"]["cp_drag_hours"] == pytest.approx(TABLE_3[scenario]["cp_drag"])
 
 
 def test_snubber_float_remaining_after_insertion(execution_results):
-    # Section 6.2: "28 h of schedule float remaining after insertion".
+    # Section 6.2: "28 h of schedule float remaining after insertion".  A
+    # fixture value, like the drag above.
     fa = execution_results["SCENARIO_SNUBBER_EXT"]["schedule"]["float_analysis"]
     assert fa["remaining_float_after"] == pytest.approx(TABLE_3["SCENARIO_SNUBBER_EXT"]["remaining_float"])
 
@@ -201,6 +216,31 @@ def _history(n_training, n_emergent):
             if o in emergent else []
             for o in outages},
     }
+
+
+class TestEq2Conditioning:
+    """Deviation 1: Eq. 2's second factor counts only the outages that had both
+    a degradation CR and emergent work."""
+
+    def test_emergent_work_without_a_cr_does_not_count(self):
+        # CRs before cycles 1, 3 and 5; critical-path emergent work in cycles
+        # 2 and 3.  Only cycle 3 has both: 3/5 x 1/3 x 2.0 = 0.4.  The
+        # unconditioned count (emergent work in 2 cycles) would give 0.8.
+        outages = [f"RF-{17 + i}" for i in range(5)]
+        deg, emergent = {outages[0], outages[2], outages[4]}, {outages[1], outages[2]}
+        history = {
+            "crs_by_cycle": {f"{o} prep": [{"cr_id": f"CR-{o}", "cr_category": "degradation"}]
+                             for o in deg},
+            "activities_by_outage": {
+                o: [{"activity_id": f"ACT-{o}", "emergent_flag": True, "on_critical_path": True}]
+                if o in emergent else []
+                for o in outages},
+        }
+        result = CausalScoringService().compute({"X": history}, {}, outages)["X"]
+        assert result["n_outages_with_degradation_cr"] == 3
+        assert result["n_outages_with_emergent_activity"] == 2
+        assert result["criticality_weight"] == 2.0
+        assert result["causal_score"] == pytest.approx(0.4)
 
 
 class TestTable1Bound:

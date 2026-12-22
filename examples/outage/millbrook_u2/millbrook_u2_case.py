@@ -304,8 +304,12 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
     new = cpm(inserted)
 
     available = base["tasks"][insertion_task]["tf"]
-    # As in ScheduleImpactAssessor: the remaining float is the emergent task's
-    # own slack in the modified network, and it sets the criticality label.
+    # The remaining float is the emergent task's own slack in the modified
+    # network, and it sets the criticality label.  ScheduleImpactAssessor
+    # follows the same rule from commit 435f6d3c (mandd/stage-e-engine) on.
+    # Before that it read the slack of the task after the insertion point,
+    # which for an insertion before END is 0 and would label SNUBBER_SCOPE
+    # and AFW_DRAIN_VALVE critical.
     remaining = new["tasks"][emergent_id]["tf"]
     drag = round(new["duration"] - base["duration"], 6)
     if remaining <= 1e-6:

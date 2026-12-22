@@ -172,9 +172,12 @@ class TestPlanningRegister:
         for cid, reason in TIER_REASONS.items():
             assert _entry(planning_results, cid)["tier_reason"] == reason, cid
 
-    def test_eq2_is_conditioned_on_degradation_crs(self, planning_results):
+    def test_emergent_work_without_a_degradation_cr_scores_zero(self, planning_results):
         # 2EPS-B-001B had critical-path emergent work in RF-19 with no CR
-        # before it: Eq. 2 gives 0 and RF-22's repeat is missed.
+        # before it: Eq. 2 gives 0 and RF-22's repeat is missed.  (With no
+        # degradation CR at all the score is 0 under either form of Eq. 2;
+        # the conditioning itself is tested in
+        # test_paper_regression.py::TestEq2Conditioning.)
         e = planning_results["stage_e"]["2EPS-B-001B"]
         assert e["n_outages_with_emergent_activity"] == 1
         assert e["n_outages_with_degradation_cr"] == 0
@@ -216,6 +219,13 @@ class TestPhase1DAcceptance:
     @pytest.mark.xfail(strict=True, reason="D.10: overrun adds to the trend only when it is "
                                            "above 1.15 and worsening")
     def test_d10_stable_overrun_does_not_count(self, planning_results):
+        # The CR histories of 2TBS-B-003A (this case) and 2RCS-H-001A (weak
+        # trend) are tuned to today's CR-frequency trend, which compares only
+        # the first two training cycles.  Under D.11's rule (recent half of the
+        # training cycles against the earliest half) both read 0.7, escalating,
+        # so this expected failure could never pass as written.  The branch
+        # that implements D.11 (mandd/zero-analog-rule) moves one or two CRs
+        # between cycles, keeping the totals, so each case tests only its item.
         e = _entry(planning_results, "2TBS-B-003A")
         assert e["trend_score"] == pytest.approx(0.3)
         assert e["trend_label"] == "moderate"
