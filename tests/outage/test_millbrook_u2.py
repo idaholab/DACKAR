@@ -305,3 +305,14 @@ def test_d5_zero_analog_is_monitor_with_no_estimate(execution_results):
     assert rec["primary_recommendation"]["decision_note"].startswith("Not recommended")
     dd = res["analogs"]["duration_distribution"]
     assert dd["reference_only"] is True and dd["estimate_basis"] == "planned_duration"
+
+
+def test_d5_zero_analog_options_are_labelled_reference_only(execution_results):
+    # Every Stage F option for the zero-analog drain valve says its impact and
+    # cost rest on a reference-only estimate; options backed by similar past
+    # jobs (RCP-1) are not labelled.
+    drain = execution_results["AFW_DRAIN_VALVE"]["options"]["options"]
+    assert drain and all(o["duration_reference_only"] for o in drain)
+    assert all(any("reference-only estimate" in a for a in o["assumptions"]) for o in drain)
+    rcp = execution_results["RCP1_SEAL_LEAK"]["options"]["options"]
+    assert not any(o.get("duration_reference_only") for o in rcp)

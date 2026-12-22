@@ -95,6 +95,32 @@ _MIN_DURATION_HOURS = 0.1
 # Internal data structures
 # ---------------------------------------------------------------------------
 
+_ESTIMATE_BASIS_TEXT = {
+    "planned_duration": "the planned duration",
+    "fallback_policy": "the fallback policy",
+}
+
+
+def _reference_only_notes(duration_dist: JsonDict) -> List[str]:
+    """Note that the impact is sized from a reference-only estimate (D.5).
+
+    With no similar past jobs Stage D still supplies an estimate so the impact
+    can be sized, but marks it reference-only; every figure derived from it is
+    then indicative, and this note says so in the assessment itself.  With no
+    estimate at all there is nothing to size, and the "cp_impact unavailable"
+    note covers it instead.
+    """
+    if not duration_dist.get("reference_only") or duration_dist.get("p50_hours") is None:
+        return []
+    basis = _ESTIMATE_BASIS_TEXT.get(duration_dist.get("estimate_basis") or "")
+    return [
+        "Duration estimate is reference only (no similar past jobs"
+        + (f"; based on {basis}" if basis else "")
+        + "): the schedule impact in this assessment is sized from it and is "
+        "indicative."
+    ]
+
+
 @dataclass
 class _ScheduleNetwork:
     """Thin wrapper around a LOGOS Pert instance.
@@ -482,6 +508,8 @@ class ScheduleImpactAssessor:
                 "confidence_tier": duration_dist.get("confidence_tier"),
                 "sample_size": duration_dist.get("sample_size"),
                 "sampling_distribution": _engine.sampling_distribution_for(duration_dist),
+                "reference_only": bool(duration_dist.get("reference_only")),
+                "estimate_basis": duration_dist.get("estimate_basis"),
             },
             "float_analysis": float_analysis,
             "cp_impact": cp_metrics,
@@ -510,7 +538,8 @@ class ScheduleImpactAssessor:
                     "proxy (p50/p80/p90 duration scenarios). "
                     "Set monte_carlo_runs ≥ 10 for probabilistic estimates."
                 ]
-            ) + ([engine_note] if engine_note else []),
+            ) + ([engine_note] if engine_note else [])
+            + _reference_only_notes(duration_dist),
             "provenance": {
                 "generated_by": self.__class__.__name__,
                 "run_id": run_id,
