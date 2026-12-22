@@ -77,7 +77,9 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
   parallel execution, scope reduction and escalate.  Deferral within the outage
   moves the work into the float left on its path; it is ruled out when no float
   is left or an LCO clock is running, and blocked by a hold point or when the
-  insertion displaces a task with a regulatory constraint.
+  insertion displaces a task with a regulatory constraint.  It is scored like
+  inserting now, because the work is still done in this outage, so it is
+  preferred only when it clears a crew or equipment conflict.
 - **G. Recommendation** (``stage_g_recommendation``) — rank options and produce
   the recommendation.
 

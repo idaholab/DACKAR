@@ -312,10 +312,19 @@ class TestDeferWithinOutageResourceConflicts:
         assert scores["defer_within_outage"] == scores["insert_now"]
         assert types.index("insert_now") < types.index("defer_within_outage")
 
-    def test_high_causal_urgency_penalizes_waiting(self):
-        result = _generate(_schedule(remaining_float=40.0), posture="supported")
+    @pytest.mark.parametrize("posture", [
+        "supported", "partial", "weak", "insufficient_data", "not_assessed"])
+    def test_urgency_treats_it_like_inserting_now(self, posture):
+        # Review Z3: the work is still done in this outage, so a low-urgency
+        # posture must not reward waiting (it is scored as an action).  With
+        # no conflict to clear it scores the same as insert_now, and the tie
+        # goes to insert_now.
+        result = _generate(_schedule(remaining_float=40.0), posture=posture)
         scores = {o["option_type"]: o["risk_score"] for o in result["options"]}
-        assert scores["defer_within_outage"] > scores["insert_now"]
+        assert scores["defer_within_outage"] == pytest.approx(scores["insert_now"])
+        rid = result["recommended_option_id"]
+        assert next(o for o in result["options"] if o["option_id"] == rid)[
+            "option_type"] != "defer_within_outage"
 
 
 class TestDeferWithinOutageHoldPoints:

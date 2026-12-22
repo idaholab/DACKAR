@@ -71,8 +71,12 @@ _W_RESOURCE = 0.20
 _W_URGENCY = 0.20
 _W_COST = 0.10
 
-# Non-action option types — for these, high causal urgency increases risk
-_NON_ACTION_TYPES = {_DEFER, _DEFER_IN_OUTAGE, _ESCALATE}
+# Non-action option types — for these, high causal urgency increases risk.
+# defer_within_outage is NOT one: the work is still done in this outage, so
+# waiting gains nothing a low-urgency posture could reward.  Scored as an
+# action, it ties with insert_now on urgency and wins only on its own merits
+# (for example a crew conflict it clears).
+_NON_ACTION_TYPES = {_DEFER, _ESCALATE}
 
 # Regulatory driver types that prohibit deferral WITHIN the outage (D.13).
 # Work deferred within the outage is still completed before restart, so the

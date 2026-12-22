@@ -93,9 +93,11 @@ def escalation_reason(
         cp_impact_unavailable | no_analogs | escalate_option |
         cp_drag_threshold | unknown
 
-    ``zero_analogs`` marks the zero-analog rule (D.5): no similar past jobs
-    for work that is on or near the critical path, or whose criticality is
-    unknown.
+    ``zero_analogs`` marks the zero-analog rule (D.5): no similar past job
+    with a recorded duration, for work that is on or near the critical path,
+    whose criticality is unknown, or with a running LCO clock.  A running
+    clock (any status, including 'normal') is named as the reason, since it
+    is why the work cannot simply be watched.
     """
     if no_options:
         return "no_options"
@@ -107,6 +109,8 @@ def escalation_reason(
     cp = (schedule_impact or {}).get("cp_impact") or {}
     if cp.get("cp_impact_unavailable"):
         return "cp_impact_unavailable"
+    if zero_analogs and status in LCO_ACTIVE_STATUSES:
+        return f"lco_clock_{status}"
     if zero_analogs:
         return "no_analogs"
     if option_type == "escalate_to_management":
@@ -133,8 +137,9 @@ ESCALATION_REASON_TEXT: Mapping[str, str] = {
         "risk is unquantified"
     ),
     "no_analogs": (
-        "no similar past jobs exist, so the duration cannot be estimated from "
-        "evidence, and the work is not clearly off the critical path"
+        "no similar past jobs with a recorded duration exist, so the duration "
+        "cannot be estimated from evidence, and the work is not clearly off the "
+        "critical path"
     ),
     "cp_drag_threshold": "critical-path drag exceeds the auto-escalation threshold",
     "escalate_option": "the recommended option is an explicit escalation",
