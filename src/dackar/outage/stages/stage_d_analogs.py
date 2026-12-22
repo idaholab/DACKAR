@@ -960,8 +960,10 @@ class HistoricalAnalogRetriever:
 
         Chosen by how many similar past jobs have an actual duration (plan
         §5.7): ``empirical_min_samples`` or more → the weighted durations
-        themselves; ``three_point_min_samples`` or more → weighted P10 / P50 /
-        P90 at 0.3 / 0.4 / 0.3; fewer → rebuilt from the reported percentiles,
+        themselves; ``three_point_min_samples`` or more → P10 / P50 / P90 at
+        0.3 / 0.4 / 0.3, using the reported P50 and P90 (so what is sampled
+        matches what is shown) and the weighted P10; fewer → rebuilt from the
+        reported percentiles,
         with ``source`` naming the basis (single analog, planned duration or
         fallback policy).  ``None`` when the duration is unknown.
 
@@ -975,6 +977,9 @@ class HistoricalAnalogRetriever:
             [a.get("relevance_weight", 1.0) for a in rows],
             empirical_min=self.config.empirical_min_samples,
             three_point_min=self.config.three_point_min_samples,
+            # The three-point matches the percentiles reported below it.
+            p50=distribution.get("p50_hours"),
+            p90=distribution.get("p90_hours"),
         )
         if sampling is not None:
             return sampling

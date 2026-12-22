@@ -60,6 +60,16 @@ class TestSamplingDistributionFromAnalogs:
         assert sd["probabilities"] == [0.3, 0.4, 0.3]
         assert sd["n_observations"] == 5
 
+    def test_three_point_uses_reported_percentiles(self):
+        sd = eng.sampling_distribution_from_analogs([10.0, 12.0, 14.0, 20.0, 40.0], None,
+                                                    p50=13.29, p90=36.92)
+        assert (sd["low"], sd["mid"], sd["high"]) == (10.0, 13.29, 36.92)
+
+    def test_reported_percentiles_keep_the_order(self):
+        sd = eng.sampling_distribution_from_analogs([10.0, 12.0, 14.0], None, p50=9.0, p90=8.0)
+        assert sd["low"] <= sd["mid"] <= sd["high"]
+        assert (sd["low"], sd["mid"], sd["high"]) == (9.0, 9.0, 9.0)
+
     def test_weights_move_the_three_point(self):
         heavy_low = eng.sampling_distribution_from_analogs([4.0, 8.0, 12.0], [10, 1, 1])
         assert heavy_low["mid"] == 4.0
@@ -196,6 +206,15 @@ class TestStageDSamplingDistribution:
 
     def test_few_analogs_are_three_point(self):
         assert self._sd([_analog(h) for h in (3.0, 5.0, 9.0)])["type"] == "three_point"
+
+    def test_three_point_matches_the_reported_percentiles(self):
+        stage = HistoricalAnalogRetriever()
+        rows = [_analog(d, w) for d, w in zip([10, 12, 14, 20, 40], [1, .9, .8, .7, .6])]
+        dist, _ = stage._fit_duration_distribution(rows, None)
+        sd = stage._sampling_distribution(rows, dist)
+        assert sd["type"] == "three_point"
+        assert sd["mid"] == dist["p50_hours"] and sd["high"] == dist["p90_hours"]
+        assert sd["low"] <= sd["mid"]
 
     def test_single_analog_uses_its_percentiles_and_says_so(self):
         sd = self._sd([_analog(4.0)], {"p50_hours": 4.0, "p80_hours": 5.2,
@@ -442,6 +461,12 @@ class TestStageEWithEngine:
         result = _assess(_FakeEngine({"engine": "broken"}))
         assert result["cp_impact"]["method"] == "cpm_monte_carlo"
         assert any("missing" in n for n in result["notes"])
+
+    def test_engine_gets_a_minimum_number_of_samples(self):
+        engine = _FakeEngine()
+        result = _assess(engine, monte_carlo_runs=3)
+        assert engine.requests[0]["n_samples"] == 100
+        assert result["cp_impact"]["method"] == "resource_constrained_monte_carlo"
 
     def test_engine_can_be_switched_off(self):
         engine = _FakeEngine()

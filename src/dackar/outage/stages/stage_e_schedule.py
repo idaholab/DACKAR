@@ -26,26 +26,24 @@ Resource-constrained impact (optional):
     below is used, and the assessment says which one ran
     (``cp_impact.method``).
 
-Reuse targets:
-    LOGOS.src.CPM.pert.Pert                     → schedule network, CPM engine
-    LOGOS.src.CPM.activity.Activity             → task nodes
-    LOGOS.src.CPM.outage_data.OutageData        → schedule data container
-    LOGOS.src.CPM.BaseCPMmodel.BaseCPMmodel     → RAVEN/Monte-Carlo pattern
-        The MC simulation loop in _run_monte_carlo() mirrors the
-        BaseCPMmodel.run() pattern: build Pert once, vary durations via
-        set_durations(), call generateInfo() per iteration.
+Dependencies (all injected; DACKAR does not import a scheduler):
+    - schedule_loader(outage_id, version=...) returns the plan: an object
+      whose ``.outage_config`` may carry a 'version_id' (LOGOS OutageData).
+    - schedule_graph_builder.build(outage_data) returns a Pert-like network
+      with ``generateInfo()`` already called (LOGOS Pert: infoDict,
+      task_to_activity, forwardDict, startTime, clone_for_analysis,
+      insert_task, set_durations).
+    - schedule_engine (optional): resource-constrained impact, see
+      :mod:`dackar.outage.schedule_engine`.
+    LOGOS ``CPM.dackar_adapter.LogosScheduleAdapter`` provides all three:
+        adapter = LogosScheduleAdapter({"RF-22": "plan.json"})
+        ScheduleImpactAssessor(schedule_loader=adapter.load,
+                               schedule_graph_builder=adapter,
+                               schedule_engine=adapter)
 
-Integration notes:
-    - schedule_loader callable must accept (outage_id, version) and return a
-      LOGOS OutageData (or any object whose .outage_config has a 'version_id').
-    - schedule_graph_builder must expose a .build(outage_data) method that
-      returns a LOGOS Pert object with generateInfo() already called.
-    - LOGOS requires Python ≥ 3.10 (uses X | Y union type syntax).
-
-Python path note:
-    Add the LOGOS project root to sys.path before importing:
-        sys.path.insert(0, '/path/to/LOGOS')
-    Then imports resolve as: from src.CPM.pert import Pert
+The CPM Monte Carlo loop in _run_monte_carlo() follows the LOGOS
+BaseCPMmodel.run() pattern: build the network once, vary the job's duration
+with set_durations(), call generateInfo() per iteration.
 """
 from __future__ import annotations
 
@@ -151,6 +149,11 @@ class ScheduleImpactConfig:
     use_schedule_engine: bool = True
     """Use the injected ``schedule_engine`` (resource-constrained impact) when
     one is given.  False forces the unconstrained CPM Monte Carlo."""
+
+    engine_min_samples: int = 100
+    """Fewest samples requested from a schedule engine.  ``monte_carlo_runs``
+    below 10 selects the CPM 3-scenario proxy; an engine gets at least this
+    many samples so its P80 / P90 are not read off a handful of draws."""
 
     duration_sampling: str = "stage_d"
     """How the CPM Monte Carlo samples the job's duration.  ``"stage_d"``
@@ -552,7 +555,8 @@ class ScheduleImpactAssessor:
                 "before_task_id": insertion_point.get("before_task_id"),
                 "lead_hours": float(lead_hours or 0.0),
             },
-            "n_samples": max(int(self.config.monte_carlo_runs), 1),
+            "n_samples": max(int(self.config.monte_carlo_runs),
+                             int(self.config.engine_min_samples), 1),
             "seed": int(seed),
         }
 

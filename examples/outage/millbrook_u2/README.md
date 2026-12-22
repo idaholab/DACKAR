@@ -73,9 +73,12 @@ is implemented; the AFW drain-valve scenario below is its acceptance case.
   the pinned results environment-dependent.
 - **Stage E** is an unconstrained CPM on `rf22_schedule.json` (238 h
   baseline): the emergent job, at Stage D's p80, is inserted after the
-  insertion activity. The resource-constrained Monte Carlo through the LOGOS
-  adapter will replace it (risk platform plan items 1.2a and 1.3a); DACKAR
-  does not import LOGOS.
+  insertion activity. DACKAR does not import LOGOS, so the pinned scenario
+  numbers here stay unconstrained. The resource-constrained version exists:
+  inject LOGOS `CPM.dackar_adapter.LogosScheduleAdapter` as Stage E's
+  `schedule_engine` (see `dackar.outage.schedule_engine`). LOGOS's
+  `tests/unit_tests/CPM/test_dackar_adapter.py` runs Stage E that way on the
+  same RF-22 schedule (319 h resource-constrained baseline).
 
 ## Running it
 
@@ -124,7 +127,8 @@ Keep these in mind when presenting results from this case:
   float and critical-path flags only; RF-22 is the only outage with a network.
 - **Schedule impact is unconstrained CPM** (238 h for RF-22). With crews,
   equipment and dose limits, LOGOS schedules RF-22 in 319 h, and the impact of
-  an emergent job can be larger. Most RF-22 emergent jobs have float in the
+  an emergent job can be larger; run with the LOGOS schedule engine (see
+  Execution scenarios) to get it. Most RF-22 emergent jobs have float in the
   unconstrained network; RCP-1 at the leak check is on the critical path.
 - **Analogs are selected by a fixed family rule**, not by similarity ranking
   (see Execution scenarios).

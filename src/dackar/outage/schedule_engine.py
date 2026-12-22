@@ -12,6 +12,12 @@ Without an engine, Stage E keeps its unconstrained critical-path calculation.
 The request and response are plain JSON-ready dicts, so the contract can be
 checked on both sides without sharing code.
 
+Keep the two sides in step: the LOGOS implementation and its contract and
+end-to-end tests are ``src/CPM/dackar_adapter.py`` and
+``tests/unit_tests/CPM/test_dackar_adapter.py`` in LOGOS (the end-to-end tests
+run this package's Stage E and are skipped where DACKAR is not installed).
+DACKAR's own tests use a fake engine.  Change both repositories together.
+
 Request::
 
     {
@@ -125,13 +131,21 @@ def sampling_distribution_from_analogs(
     empirical_min: int = 10,
     three_point_min: int = 3,
     source: str = "historical_analogs",
+    p50: Optional[float] = None,
+    p90: Optional[float] = None,
 ) -> Optional[JsonDict]:
     """Distribution for the scheduler, chosen by how many similar past jobs exist.
 
     ``empirical_min`` or more: the weighted past durations themselves.
-    ``three_point_min`` to ``empirical_min - 1``: weighted P10 / P50 / P90 with
+    ``three_point_min`` to ``empirical_min - 1``: P10 / P50 / P90 with
     Swanson's 0.3 / 0.4 / 0.3.  Fewer: ``None`` (the caller falls back to the
     percentiles it reports, labelled as such).
+
+    ``p50`` / ``p90``: the percentiles the caller *reports* (Stage D's fitted
+    values).  When given, the three-point uses them as its middle and high
+    values, so the distribution sampled matches the numbers shown to the
+    planner; the low value is the weighted P10, capped at the middle.
+    Otherwise all three are weighted quantiles of the durations.
     """
     vals = [float(d) for d in durations]
     if not vals or len(vals) < three_point_min:
@@ -146,8 +160,10 @@ def sampling_distribution_from_analogs(
                 "weights": [round(x / total, 6) for x in w],
                 "source": source, "n_observations": n}
     low = weighted_quantile(vals, w, 0.10)
-    mid = weighted_quantile(vals, w, 0.50)
-    high = weighted_quantile(vals, w, 0.90)
+    mid = float(p50) if p50 is not None else weighted_quantile(vals, w, 0.50)
+    high = float(p90) if p90 is not None else weighted_quantile(vals, w, 0.90)
+    high = max(high, mid)
+    low = max(min(low, mid), 0.0)
     return {"type": "three_point", "low": round(low, 4), "mid": round(mid, 4),
             "high": round(high, 4), "probabilities": list(SWANSON_PROBABILITIES),
             "source": source, "n_observations": n}
