@@ -19,6 +19,7 @@ Welcome to DACKAR's documentation!
    support
    Notebooks <notebooks/index>
    knowledge_graph
+   identifiers
    rca
    outage
    .. install
