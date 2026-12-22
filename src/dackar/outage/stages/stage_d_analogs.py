@@ -270,6 +270,13 @@ class HistoricalAnalogConfig:
     With ≤1 analog there is no spread to fit, so the tail is approximated by
     inflating the point estimate; 1.30 ≈ a 30% P80 overrun allowance."""
 
+    quantile_method: str = "weibull"
+    """Weighted plotting position for the analog percentiles: ``"weibull"``
+    (default; a P80 covers about 80% of new jobs even with few analogs) or
+    ``"hazen"`` (the previous default, slightly optimistic in the tails).
+    Applied to the injected DistributionFitter and to the built-in fallback.
+    See outage_uncertainty.uncertainty.distribution_fitter (D.4)."""
+
     prior_p90_inflation: float = 1.50
     """P90/P50 multiplier for the single-analog and planned-duration priors
     (≈ a 50% P90 overrun allowance). See prior_p80_inflation."""
@@ -369,6 +376,17 @@ class HistoricalAnalogRetriever:
                 )
         self.retrieval_index = retrieval_index
         self.distribution_fitter = distribution_fitter
+        # Wire config quantile_method so it governs the injected fitter too.
+        from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
+            QUANTILE_METHODS,
+        )
+        if self.config.quantile_method not in QUANTILE_METHODS:
+            raise ValueError(
+                f"quantile_method must be one of {QUANTILE_METHODS}; "
+                f"got {self.config.quantile_method!r}"
+            )
+        if distribution_fitter is not None and hasattr(distribution_fitter, "quantile_method"):
+            distribution_fitter.quantile_method = self.config.quantile_method
         self.outlier_handler = outlier_handler
         # Wire config IQR multiplier so outlier_iqr_factor actually governs the fence.
         if outlier_handler is not None and hasattr(outlier_handler, "iqr_multiplier"):
@@ -1189,7 +1207,9 @@ class HistoricalAnalogRetriever:
                 LOGGER.warning("Stage D: DistributionFitter failed; using manual percentiles")
 
         # Manual fallback: weighted percentiles
-        return _manual_distribution(durations, weights, sample_size)
+        return _manual_distribution(
+            durations, weights, sample_size, method=self.config.quantile_method
+        )
 
     def _fit_from_fallback(self, durations: List[float], qac: Any) -> JsonDict:
         """Build a fallback distribution when too few analogs are available.
@@ -1475,12 +1495,12 @@ def _manual_distribution(
     durations: List[float],
     weights: List[float],
     sample_size: int,
+    method: str = "weibull",
 ) -> JsonDict:
-    """Compute weighted percentile distribution without DistributionFitter.
+    """Compute a weighted percentile distribution without DistributionFitter.
 
-    Uses the same midpoint-CDF + linear-interpolation algorithm as
-    ``_weighted_percentile`` in distribution_fitter.py so that this fallback
-    path produces consistent percentile estimates.
+    Uses ``_weighted_percentile`` from distribution_fitter.py, with the same
+    plotting position (``method``) as the injected fitter, so both paths agree.
     """
     if not durations:
         return {
@@ -1490,15 +1510,12 @@ def _manual_distribution(
             "confidence_tier": None, "sample_size": 0,
         }
 
-    try:
-        from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
-            _weighted_percentile,
-        )
-    except ImportError:
-        _weighted_percentile = _weighted_percentile_fallback  # type: ignore[assignment]
+    from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
+        _weighted_percentile,
+    )
 
     def _wp(q: float) -> float:
-        return _weighted_percentile(durations, weights, q)
+        return _weighted_percentile(durations, weights, q, method=method)
 
     total_w = sum(weights) or 1.0
     norm_w = [w / total_w for w in weights]
@@ -1518,41 +1535,6 @@ def _manual_distribution(
     }
 
 
-def _weighted_percentile_fallback(
-    values: List[float],
-    weights: List[float],
-    q: float,
-) -> float:
-    """Minimal midpoint-CDF weighted percentile used when distribution_fitter
-    cannot be imported (pure-stdlib emergency fallback, same algorithm)."""
-    if not values:
-        return 0.0
-    pairs = sorted(zip(values, weights), key=lambda p: p[0])
-    sorted_vals = [p[0] for p in pairs]
-    sorted_w = [p[1] for p in pairs]
-    total = sum(sorted_w)
-    if total <= 0.0:
-        sorted_w = [1.0] * len(sorted_vals)
-        total = float(len(sorted_vals))
-    cdf: List[float] = []
-    cumulative = 0.0
-    for w in sorted_w:
-        cdf.append((cumulative + 0.5 * w) / total)
-        cumulative += w
-    if q <= cdf[0]:
-        return sorted_vals[0]
-    if q >= cdf[-1]:
-        return sorted_vals[-1]
-    for i in range(1, len(sorted_vals)):
-        if cdf[i] >= q:
-            span = cdf[i] - cdf[i - 1]
-            if span <= 0.0:
-                return sorted_vals[i]
-            frac = (q - cdf[i - 1]) / span
-            return sorted_vals[i - 1] + frac * (sorted_vals[i] - sorted_vals[i - 1])
-    return sorted_vals[-1]
-
-
 def _safe_float(val: Any) -> Optional[float]:
     """Convert to rounded float or None."""
     if val is None:
@@ -1561,3 +1543,133 @@ def _safe_float(val: Any) -> Optional[float]:
         return round(float(val), 2)
     except (TypeError, ValueError):
         return None
+
+
+# ---------------------------------------------------------------------------
+# Assembly: a Stage D retriever over a list of historical records
+# ---------------------------------------------------------------------------
+
+LEXICAL_SCORERS = ("bm25", "jaccard")
+"""Lexical scorers accepted by :func:`build_analog_retriever` (D.1)."""
+
+
+def history_case(record: Any) -> Any:
+    """Return an ActivityCase for one historical record.
+
+    ``record`` is an ActivityCase (returned unchanged) or a mapping with any of
+    these keys (Millbrook and P6-style spellings both accepted):
+    ``activity_id``, ``outage_id`` (or ``outage_cycle``), ``plant_id``,
+    ``description`` / ``raw_description`` / ``description_raw``,
+    ``actual_duration_hours`` / ``actual_duration_hrs``,
+    ``planned_duration_hours`` / ``planned_duration_hrs``, ``discipline``,
+    ``task_family``, ``component_family``, ``system_name``, ``outage_phase``,
+    ``is_emergent`` / ``emergent_flag``, ``component_id``.
+    """
+    from dackar.outage.outage_uncertainty.domain.activity import ActivityCase
+
+    if isinstance(record, ActivityCase):
+        return record
+
+    def first(*keys):
+        for k in keys:
+            v = record.get(k)
+            if v is not None:
+                return v
+        return None
+
+    text = first("description", "raw_description", "description_raw") or ""
+    metadata: Dict[str, Any] = {"features": {}}
+    if record.get("component_id") is not None:
+        metadata["component_id"] = record["component_id"]
+    return ActivityCase(
+        activity_id=str(record["activity_id"]),
+        outage_id=str(first("outage_id", "outage_cycle") or ""),
+        plant_id=str(record.get("plant_id") or ""),
+        raw_description=text,
+        cleaned_description=text,
+        actual_duration_hours=first("actual_duration_hours", "actual_duration_hrs"),
+        planned_duration_hours=first("planned_duration_hours", "planned_duration_hrs"),
+        discipline=record.get("discipline"),
+        task_family=record.get("task_family"),
+        component_family=record.get("component_family"),
+        system_name=record.get("system_name"),
+        outage_phase=record.get("outage_phase"),
+        is_emergent=bool(first("is_emergent", "emergent_flag") or False),
+        metadata=metadata,
+    )
+
+
+def build_analog_retriever(
+    history: Any,
+    config: Optional[HistoricalAnalogConfig] = None,
+    *,
+    lexical: str = "jaccard",
+    semantic_scorer: Any = None,
+    context_scorer: Any = None,
+    **retriever_kwargs: Any,
+) -> "HistoricalAnalogRetriever":
+    """Build a Stage D retriever with a real index over ``history``.
+
+    Args:
+        history: Historical records (ActivityCase objects or mappings, see
+            :func:`history_case`).  Records without an actual duration are
+            indexed but contribute no duration.
+        config: Stage D configuration (weights, threshold, quantile method).
+        lexical: ``"jaccard"`` (default, token overlap) or ``"bm25"``.  With
+            BM25 one model, fitted on ``history``, serves both the cheap
+            pre-filter and the full similarity engine.  The default stays token
+            overlap until a backtest on plant data shows BM25 is better; on the
+            synthetic Millbrook Unit 2 history the two are about even
+            (examples/outage/millbrook_u2/backtest_analogs.py).
+        semantic_scorer: Defaults to ``EmbeddingSemanticScorer(embedder=None)``,
+            which uses stored embeddings when records carry them and
+            character-trigram Jaccard otherwise — deterministic, no model or
+            network needed.  Pass an embedder-backed scorer for D.2.
+        context_scorer: Defaults to ``ContextSimilarityScorer()``.
+        **retriever_kwargs: Passed to :class:`HistoricalAnalogRetriever`
+            (``distribution_fitter``, ``outlier_handler``, ...).
+    """
+    from dackar.outage.outage_uncertainty.retrieval.context_similarity import (
+        ContextSimilarityScorer,
+    )
+    from dackar.outage.outage_uncertainty.retrieval.lexical_similarity import (
+        LexicalSimilarityScorer,
+    )
+    from dackar.outage.outage_uncertainty.retrieval.retrieval_index import (
+        HistoricalActivityIndex,
+        LexicalContextPrescorer,
+    )
+    from dackar.outage.outage_uncertainty.retrieval.semantic_similarity import (
+        EmbeddingSemanticScorer,
+    )
+    from dackar.outage.outage_uncertainty.retrieval.similarity_engine import (
+        SimilarityAggregator,
+        SimilarityEngine,
+    )
+
+    if lexical not in LEXICAL_SCORERS:
+        raise ValueError(f"lexical must be one of {LEXICAL_SCORERS}; got {lexical!r}")
+    if lexical == "bm25":
+        from dackar.outage.outage_uncertainty.retrieval.bm25 import BM25LexicalScorer
+
+        lexical_scorer = BM25LexicalScorer()
+        prescorer = LexicalContextPrescorer(text_scorer=lexical_scorer)
+    else:
+        lexical_scorer = LexicalSimilarityScorer()
+        prescorer = LexicalContextPrescorer()
+
+    index = HistoricalActivityIndex(prescorer=prescorer)
+    index.build([history_case(r) for r in history])   # also fits BM25
+
+    engine = SimilarityEngine(
+        lexical_scorer=lexical_scorer,
+        semantic_scorer=semantic_scorer or EmbeddingSemanticScorer(embedder=None),
+        context_scorer=context_scorer or ContextSimilarityScorer(),
+        aggregator=SimilarityAggregator(),   # weights come from config
+    )
+    return HistoricalAnalogRetriever(
+        config,
+        similarity_engine=engine,
+        retrieval_index=index,
+        **retriever_kwargs,
+    )

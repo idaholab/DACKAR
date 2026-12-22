@@ -69,7 +69,13 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
   receive an empty chain with posture ``not_assessed``, which option scoring
   treats as neutral.
 - **D. Analogs** (``stage_d_analogs``) — retrieve analogous historical
-  activities.
+  activities.  Percentiles use the weighted Weibull plotting position by
+  default (``HistoricalAnalogConfig.quantile_method``), so a P80 covers about
+  80% of new jobs even with few analogs.  ``build_analog_retriever(history)``
+  assembles a retriever over history records, with token-overlap or BM25
+  (``lexical="bm25"``) text similarity, and
+  ``dackar.outage.evaluation.backtest_analogs`` replays a history in outage
+  order to score the resulting forecasts.
 - **E. Schedule** (``stage_e_schedule``) — schedule-network / critical-path and
   Monte-Carlo schedule analysis.
 - **F. Options** (``stage_f_options``) — generate candidate response options:

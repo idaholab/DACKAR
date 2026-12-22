@@ -24,6 +24,7 @@ dataset, which is not available; see `tests/outage/test_paper_regression.py`.
 | `millbrook_u2_dataset.json` | The generated dataset: components, CRs, WOs, activities, schedule records and the RF-22 ground truth. |
 | `rf22_schedule.json` | The RF-22 outage schedule (see Provenance). |
 | `millbrook_u2_case.py` | Loaders (`load_planning_dataset()` for `run_pipeline(dataset=...)`) and the execution scenarios (`run_scenario(name)`). |
+| `backtest_analogs.py` | Backtest of Stage D's analog retrieval over the Unit 2 history (see below). |
 
 ## Components and what they exercise
 
@@ -73,7 +74,7 @@ D.5 (the zero-analog rule) is the AFW drain-valve scenario below.
 
 | Scenario | Component | Inserted after | Today |
 |---|---|---|---|
-| `RCP1_SEAL_LEAK` | 2RCS-P-001A, TS 3.4.13 | T11 RCS leak check | ESCALATE, 5 analogs, 51 h drag |
+| `RCP1_SEAL_LEAK` | 2RCS-P-001A, TS 3.4.13 | T11 RCS leak check | ESCALATE, 5 analogs, 51.3 h drag |
 | `SNUBBER_SCOPE` | 2RCS-S-014A | T28 containment isolation valve test | DEFER, 3 analogs |
 | `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T56 CCW return to service | MONITOR, 0 analogs, no estimate shown (D.5) |
 
@@ -125,6 +126,37 @@ The RF-22 schedule (`rf22_schedule.json`) loads directly into the PRISM GUI.
 - The behavior each component exercises is recorded in
   `metadata.component_profiles`, not in the component records, so the records
   read like a plant export.
+
+## Backtest of the analog retrieval
+
+`backtest_analogs.py` judges Stage D by its forecasts rather than by its
+similarity scores. Each outage's emergent jobs (RF-18 to RF-22, 24 jobs) are
+estimated from the earlier outages only, and the P50/P80/P90 are compared with
+the actual durations (`dackar.outage.evaluation.backtest_analogs`):
+
+```bash
+PYTHONPATH=src python examples/outage/millbrook_u2/backtest_analogs.py
+```
+
+It compares token overlap with BM25, Hazen with Weibull quantiles, similarity
+thresholds 0.35 / 0.45 / 0.60, and retrieval with or without the component labels.
+With the defaults (token overlap, Weibull, threshold 0.60, labels), 21 of the 24
+jobs get analog-based estimates; 81% finish within their P80 and 86% within
+their P90, and 93% of the analogs are from the same component and task family.
+
+What it shows on this history:
+
+- **Weibull quantiles cover better than Hazen** (P80 coverage 81% against 76%
+  at threshold 0.60), as the theory predicts for small analog samples.
+- **The paper's 0.35 threshold admits wrong-family analogs**: about a third of
+  the analogs are from another family and P80 coverage drops to about 67%.
+- **BM25 and token overlap are about even.** The synthetic descriptions reuse
+  the same phrases across families, which is exactly where BM25 cannot help,
+  so the default stays token overlap until a backtest on plant history.
+
+The history is synthetic and 24 queries is small (one job moves a coverage
+figure by about 5 points): the table shows how to compare settings, not which
+is best on real data.
 
 ## Limitations
 

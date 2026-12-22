@@ -237,15 +237,16 @@ class TestPhase1DAcceptance:
 # Execution pipeline: RF-22 emergent-work scenarios
 # ---------------------------------------------------------------------------
 
+# P80s use Stage D's default Weibull plotting position (D.4).
 SCENARIOS = {
     "RCP1_SEAL_LEAK": dict(
-        decision="ESCALATE", analogs=5, p80=51.0, tier="data_supported",
+        decision="ESCALATE", analogs=5, p80=51.3, tier="data_supported",
         emergence_type="regulatory_driven", regulatory=True,
-        criticality="critical", cp_drag=51.0, remaining_float=0.0),
+        criticality="critical", cp_drag=51.3, remaining_float=0.0),
     "SNUBBER_SCOPE": dict(
-        decision="DEFER", analogs=3, p80=11.85, tier="sme_informed",
+        decision="DEFER", analogs=3, p80=12.0, tier="sme_informed",
         emergence_type="scope_expansion", regulatory=False,
-        criticality="non_critical", cp_drag=0.0, remaining_float=164.15),
+        criticality="non_critical", cp_drag=0.0, remaining_float=164.0),
     "AFW_DRAIN_VALVE": dict(
         decision="MONITOR", analogs=0, p80=5.2, tier="low_confidence",
         emergence_type="discovery", regulatory=False,

@@ -1,0 +1,418 @@
+"""Tests for the analog-retrieval changes: Weibull quantiles (D.4), BM25 (D.1),
+the Stage D builder over history records, and the forecast backtest.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from dackar.outage.evaluation.analog_backtest import (
+    backtest_analogs,
+    pinball_loss,
+    same_family,
+    summarize,
+)
+from dackar.outage.outage_uncertainty.domain.activity import ActivityCase
+from dackar.outage.outage_uncertainty.retrieval.bm25 import (
+    BM25LexicalScorer,
+    BM25Model,
+    tokenize,
+)
+from dackar.outage.outage_uncertainty.retrieval.retrieval_index import (
+    HistoricalActivityIndex,
+    LexicalContextPrescorer,
+)
+from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
+    DEFAULT_QUANTILE_METHOD,
+    QUANTILE_METHODS,
+    DistributionFitter,
+    _weighted_percentile,
+)
+from dackar.outage.stages.stage_d_analogs import (
+    HistoricalAnalogConfig,
+    HistoricalAnalogRetriever,
+    _manual_distribution,
+    build_analog_retriever,
+    history_case,
+)
+
+
+def _case(aid, text, **kw):
+    return ActivityCase(activity_id=aid, outage_id=kw.pop("outage_id", "O1"),
+                        plant_id="P", raw_description=text, cleaned_description=text, **kw)
+
+
+# ===========================================================================
+# D.4 — weighted plotting positions
+# ===========================================================================
+
+class TestWeightedPercentile:
+
+    def test_weibull_is_the_default(self):
+        assert DEFAULT_QUANTILE_METHOD == "weibull"
+        assert set(QUANTILE_METHODS) == {"weibull", "hazen"}
+
+    @pytest.mark.parametrize("method", ["weibull", "hazen"])
+    @pytest.mark.parametrize("n", [1, 2, 3, 5, 10, 17])
+    def test_uniform_weights_match_numpy(self, method, n):
+        rng = np.random.default_rng(n)
+        for _ in range(20):
+            v = list(rng.lognormal(2.0, 0.5, n))
+            for q in (0.1, 0.5, 0.8, 0.9):
+                assert _weighted_percentile(v, [1.0] * n, q, method=method) == pytest.approx(
+                    float(np.percentile(v, q * 100, method=method)))
+
+    def test_weibull_is_more_conservative_than_hazen_in_the_tail(self):
+        v = list(range(1, 11))
+        assert _weighted_percentile(v, [1] * 10, 0.9, method="weibull") == pytest.approx(9.9)
+        assert _weighted_percentile(v, [1] * 10, 0.9, method="hazen") == pytest.approx(9.5)
+
+    def test_no_extrapolation_beyond_the_sample(self):
+        v = [4.0, 6.0, 9.0]
+        assert _weighted_percentile(v, [1, 1, 1], 0.9) == 9.0
+        assert _weighted_percentile(v, [1, 1, 1], 0.1) == 4.0
+
+    def test_weights_shift_the_quantile(self):
+        v = [2.0, 4.0, 6.0, 8.0, 10.0]
+        heavy_low = _weighted_percentile(v, [5, 1, 1, 1, 1], 0.5)
+        heavy_high = _weighted_percentile(v, [1, 1, 1, 1, 5], 0.5)
+        assert heavy_low < 6.0 < heavy_high
+
+    def test_scaling_weights_changes_nothing(self):
+        v = [3.0, 1.0, 7.0, 5.0]
+        a = _weighted_percentile(v, [1, 2, 3, 4], 0.8)
+        b = _weighted_percentile(v, [10, 20, 30, 40], 0.8)
+        assert a == pytest.approx(b)
+
+    def test_monotone_in_q(self):
+        v, w = [1.0, 2.5, 4.0, 9.0, 12.0], [0.3, 1.0, 0.2, 2.0, 0.5]
+        qs = [i / 20 for i in range(21)]
+        vals = [_weighted_percentile(v, w, q) for q in qs]
+        assert vals == sorted(vals)
+
+    def test_invalid_method(self):
+        with pytest.raises(ValueError):
+            _weighted_percentile([1.0, 2.0], [1, 1], 0.5, method="linear")
+        with pytest.raises(ValueError):
+            DistributionFitter(quantile_method="linear")
+
+    def test_predictive_coverage_is_near_nominal(self):
+        """The reason for Weibull: a P80 from 10 past jobs covers ~80% of new ones."""
+        rng = np.random.default_rng(3)
+        hits = {"weibull": 0, "hazen": 0}
+        trials = 4000
+        for _ in range(trials):
+            past = list(rng.lognormal(2.3, 0.5, 10))
+            new = rng.lognormal(2.3, 0.5)
+            for m in hits:
+                hits[m] += new <= _weighted_percentile(past, [1.0] * 10, 0.8, method=m)
+        assert abs(hits["weibull"] / trials - 0.80) < 0.03
+        assert hits["hazen"] < hits["weibull"]
+
+
+class TestQuantileMethodWiring:
+
+    def test_fitter_records_its_method(self):
+        dist = DistributionFitter(quantile_method="hazen").fit([1.0, 2.0, 3.0, 4.0])
+        assert dist.parameters["quantile_method"] == "hazen"
+
+    def test_stage_d_config_sets_the_injected_fitter(self):
+        fitter = DistributionFitter(quantile_method="hazen")
+        HistoricalAnalogRetriever(HistoricalAnalogConfig(), distribution_fitter=fitter)
+        assert fitter.quantile_method == "weibull"
+        HistoricalAnalogRetriever(HistoricalAnalogConfig(quantile_method="hazen"),
+                                  distribution_fitter=fitter)
+        assert fitter.quantile_method == "hazen"
+
+    def test_unknown_config_method_is_rejected_at_build(self):
+        with pytest.raises(ValueError, match="quantile_method"):
+            HistoricalAnalogRetriever(HistoricalAnalogConfig(quantile_method="type7"))
+
+    def test_manual_distribution_follows_the_method(self):
+        d = [float(x) for x in range(1, 11)]
+        w = [1.0] * 10
+        assert _manual_distribution(d, w, 10)["p90_hours"] == pytest.approx(9.9)
+        assert _manual_distribution(d, w, 10, method="hazen")["p90_hours"] == pytest.approx(9.5)
+
+    def test_paper_demo_keeps_hazen(self):
+        import demo_scenarios
+        assert demo_scenarios.PAPER_QUANTILE_METHOD == "hazen"
+
+
+# ===========================================================================
+# D.1 — BM25
+# ===========================================================================
+
+class TestTokenize:
+
+    def test_drops_stopwords_short_and_digit_tokens(self):
+        assert tokenize("The 2RCS-P-001A seal REPL per CR-2016-02170, TS 3.4.13") == [
+            "seal", "repl", "per", "cr", "ts"]
+
+    def test_empty(self):
+        assert tokenize("") == [] and tokenize(None) == []
+
+
+class TestBM25Model:
+
+    def _model(self):
+        return BM25Model().fit([
+            ("a", "pump impeller replacement"),
+            ("b", "pump bearing replacement"),
+            ("c", "pump seal replacement"),
+            ("d", "valve packing replacement"),
+            ("e", "breaker test"),
+        ])
+
+    def test_identical_text_scores_one(self):
+        m = self._model()
+        assert m.similarity("pump impeller replacement", "", doc_id="a") == pytest.approx(1.0)
+
+    def test_rare_term_outweighs_common_terms(self):
+        """Sharing 'impeller' (rare) beats sharing 'pump replacement' (common)."""
+        m = BM25Model().fit([("x", "impeller wear found"), ("y", "pump replacement"),
+                             ("z", "pump replacement done"), ("w", "pump replacement test")])
+        q = "pump impeller replacement"
+        assert m.similarity(q, "", doc_id="x") > m.similarity(q, "", doc_id="y")
+
+    def test_top_candidate_is_not_forced_to_one(self):
+        m = self._model()
+        best = max(m.similarity("breaker trip", "", doc_id=d) for d in "abcde")
+        assert 0.0 < best < 1.0
+
+    def test_novel_query_words_lower_the_score(self):
+        m = self._model()
+        familiar = m.similarity("pump impeller", "", doc_id="a")
+        unfamiliar = m.similarity("pump impeller cavitation", "", doc_id="a")
+        assert unfamiliar < familiar
+
+    def test_digit_tokens_do_not_lower_the_score(self):
+        m = self._model()
+        assert m.similarity("pump impeller 2025-0042 3.4.13", "", doc_id="a") == pytest.approx(
+            m.similarity("pump impeller", "", doc_id="a"))
+
+    def test_score_is_bounded(self):
+        m = self._model()
+        for q in ("pump", "pump pump pump", "replacement", "unknown words only"):
+            for d in "abcde":
+                assert 0.0 <= m.similarity(q, "", doc_id=d) <= 1.0
+
+    def test_unindexed_document_is_tokenized_on_the_fly(self):
+        m = self._model()
+        assert m.similarity("valve packing", "valve packing leak") > 0.0
+
+    def test_add_replace_updates_statistics(self):
+        m = self._model()
+        n, df = m.n_docs, m._df["impeller"]
+        m.add("f", "impeller inspection")
+        assert m.n_docs == n + 1 and m._df["impeller"] == df + 1
+        m.add("f", "breaker inspection")            # replace
+        assert m.n_docs == n + 1 and m._df["impeller"] == df
+        assert m.idf("impeller") > m.idf("replacement")
+
+    def test_empty_query_or_corpus(self):
+        assert BM25Model().similarity("pump", "pump") == pytest.approx(1.0)
+        assert self._model().similarity("", "pump") == 0.0
+
+    def test_parameters_validated(self):
+        with pytest.raises(ValueError):
+            BM25Model(k1=-1)
+        with pytest.raises(ValueError):
+            BM25Model(b=1.5)
+
+
+class TestBM25InTheIndex:
+
+    def test_index_build_fits_the_prescorer_scorer(self):
+        scorer = BM25LexicalScorer()
+        index = HistoricalActivityIndex(LexicalContextPrescorer(text_scorer=scorer))
+        index.build([_case("h1", "pump impeller replacement"), _case("h2", "breaker test")])
+        assert scorer.model.n_docs == 2
+
+    def test_upsert_adds_to_the_corpus(self):
+        scorer = BM25LexicalScorer()
+        index = HistoricalActivityIndex(LexicalContextPrescorer(text_scorer=scorer))
+        index.build([_case("h1", "pump impeller replacement")])
+        index.upsert(_case("h2", "breaker test"))
+        assert scorer.model.n_docs == 2
+
+    def test_prescorer_ranks_by_bm25(self):
+        scorer = BM25LexicalScorer()
+        index = HistoricalActivityIndex(LexicalContextPrescorer(text_weight=1.0, text_scorer=scorer))
+        index.build([_case("h1", "breaker test"), _case("h2", "pump impeller replacement"),
+                     _case("h3", "pump seal replacement")])
+        assert index.search(_case("q", "impeller replacement"), top_k=1) == ["h2"]
+
+    def test_default_prescorer_still_uses_jaccard(self):
+        pre = LexicalContextPrescorer(text_weight=1.0)
+        assert pre.score(_case("q", "a b"), _case("c", "a c")) == pytest.approx(1 / 3)
+
+
+# ===========================================================================
+# Builder over history records
+# ===========================================================================
+
+_HISTORY = [
+    {"activity_id": "H1", "outage_id": "RF-1", "description_raw": "PUMP IMPELLER REPL EMERGENT",
+     "actual_duration_hrs": 20.0, "component_family": "pump", "task_family": "overhaul",
+     "discipline": "mech", "emergent_flag": True, "component_id": "P-1"},
+    {"activity_id": "H2", "outage_id": "RF-1", "description": "PUMP IMPELLER REPL EMERGENT",
+     "actual_duration_hours": 24.0, "component_family": "pump", "task_family": "overhaul",
+     "discipline": "mech", "is_emergent": True},
+    {"activity_id": "H3", "outage_id": "RF-1", "description": "BREAKER TEST",
+     "actual_duration_hours": 4.0, "component_family": "breaker", "task_family": "test",
+     "discipline": "elec"},
+]
+
+
+class TestBuilder:
+
+    def test_history_case_accepts_both_spellings(self):
+        a, b = history_case(_HISTORY[0]), history_case(_HISTORY[1])
+        assert a.actual_duration_hours == 20.0 and a.is_emergent
+        assert a.raw_description == "PUMP IMPELLER REPL EMERGENT"
+        assert a.metadata["component_id"] == "P-1"
+        assert b.actual_duration_hours == 24.0 and b.is_emergent
+        case = history_case(_HISTORY[2])
+        assert history_case(case) is case
+
+    @pytest.mark.parametrize("lexical", ["jaccard", "bm25"])
+    def test_retrieves_the_matching_jobs(self, lexical):
+        r = build_analog_retriever(_HISTORY, lexical=lexical)
+        out = r.retrieve(
+            {"activity_id": "Q", "raw_description": "PUMP IMPELLER REPL EMERGENT"},
+            {"expanded_description": "PUMP IMPELLER REPL EMERGENT",
+             "component_family": "pump", "task_family": "overhaul", "discipline": "mech"},
+            {"run_id": "R"})
+        ids = {a["source_activity_id"] for a in out["analogs"]}
+        assert ids == {"H1", "H2"}
+
+    def test_bm25_shares_one_fitted_model(self):
+        r = build_analog_retriever(_HISTORY, lexical="bm25")
+        lex = r.similarity_engine.lexical_scorer
+        assert lex.model.n_docs == 3
+        assert r.retrieval_index._prescorer.text_scorer is lex
+
+    def test_default_is_token_overlap(self):
+        from dackar.outage.outage_uncertainty.retrieval.lexical_similarity import (
+            LexicalSimilarityScorer)
+        r = build_analog_retriever(_HISTORY)
+        assert isinstance(r.similarity_engine.lexical_scorer, LexicalSimilarityScorer)
+
+    def test_invalid_lexical(self):
+        with pytest.raises(ValueError):
+            build_analog_retriever(_HISTORY, lexical="tfidf")
+
+    def test_config_weights_govern_the_engine(self):
+        cfg = HistoricalAnalogConfig(lexical_weight=0.5, semantic_weight=0.2, context_weight=0.3)
+        r = build_analog_retriever(_HISTORY, cfg)
+        assert r.similarity_engine.aggregator.weights["lexical"] == 0.5
+
+
+# ===========================================================================
+# Backtest
+# ===========================================================================
+
+class TestBacktestMechanics:
+
+    def test_pinball(self):
+        assert pinball_loss(10.0, 8.0, 0.8) == pytest.approx(1.6)
+        assert pinball_loss(10.0, 12.0, 0.8) == pytest.approx(0.4)
+
+    def test_summary_math(self):
+        rows = [
+            dict(actual_hours=10.0, p50_hours=9.0, p80_hours=12.0, p90_hours=14.0,
+                 n_analogs=4, n_relevant=4),
+            dict(actual_hours=20.0, p50_hours=15.0, p80_hours=18.0, p90_hours=22.0,
+                 n_analogs=2, n_relevant=1),
+            dict(actual_hours=5.0, p50_hours=5.0, p80_hours=6.0, p90_hours=7.0,
+                 n_analogs=0, n_relevant=0),
+        ]
+        s = summarize(rows)
+        assert s["n_queries"] == 3 and s["n_analog_based"] == 2 and s["n_no_analogs"] == 1
+        assert s["coverage_p80"] == 0.5 and s["coverage_p90"] == 1.0
+        assert s["analog_precision"] == pytest.approx(0.75)
+        assert s["median_abs_pct_error_p50"] == pytest.approx(0.175)
+        assert s["pinball_p80"] == pytest.approx(round((0.2 * 2 / 10 + 0.8 * 2 / 20) / 2, 4))
+
+    def test_empty_summary(self):
+        s = summarize([])
+        assert s["n_queries"] == 0 and s["coverage_p80"] is None
+
+    def test_same_family(self):
+        q = {"component_family": "pump", "task_family": "overhaul"}
+        assert same_family(q, {"component_family": "pump", "task_family": "overhaul"})
+        assert not same_family(q, {"component_family": "pump", "task_family": "test"})
+        assert not same_family({"component_family": None}, {"component_family": None})
+
+    def test_uses_only_earlier_outages(self):
+        built = []
+
+        def build(history):
+            built.append({r["outage_id"] for r in history})
+            return build_analog_retriever(history)
+
+        recs = _HISTORY + [
+            {**_HISTORY[0], "activity_id": "Q2", "outage_id": "RF-2"},
+            {**_HISTORY[0], "activity_id": "Q3", "outage_id": "RF-3"},
+        ]
+        result = backtest_analogs(recs, build=build)
+        assert built == [{"RF-1"}, {"RF-1", "RF-2"}]
+        assert [r["activity_id"] for r in result["rows"]] == ["Q2", "Q3"]
+
+    def test_zero_duration_queries_are_skipped(self):
+        recs = _HISTORY + [
+            {**_HISTORY[0], "activity_id": "Q0", "outage_id": "RF-2",
+             "actual_duration_hours": 0.0},
+            {**_HISTORY[0], "activity_id": "Q2", "outage_id": "RF-2"},
+        ]
+        result = backtest_analogs(recs)
+        assert [r["activity_id"] for r in result["rows"]] == ["Q2"]
+
+    def test_unknown_outage_order_is_rejected(self):
+        with pytest.raises(ValueError, match="none of the outage ids"):
+            backtest_analogs(_HISTORY, outage_order=["RF-17 prep", "RF-18 prep"])
+
+    def test_clean_is_applied(self):
+        seen = []
+
+        def build(history):
+            seen.extend(r["description"] for r in history)
+            return build_analog_retriever(history)
+
+        recs = _HISTORY + [{**_HISTORY[0], "activity_id": "Q2", "outage_id": "RF-2"}]
+        backtest_analogs(recs, build=build, clean=str.lower)
+        assert seen and all(s == s.lower() for s in seen)
+
+
+class TestMillbrookBacktest:
+    """Pins the Unit 2 backtest for the default settings (synthetic data)."""
+
+    @pytest.fixture(scope="class")
+    def summary(self):
+        import backtest_analogs as bt
+        return bt.run()["summary"]
+
+    def test_pinned_default_summary(self, summary):
+        assert summary["n_queries"] == 24
+        assert summary["n_no_analogs"] == 3
+        assert summary["coverage_p80"] == pytest.approx(0.81)
+        assert summary["coverage_p90"] == pytest.approx(0.857)
+        assert summary["analog_precision"] == pytest.approx(0.927)
+
+    def test_weibull_covers_at_least_as_well_as_hazen(self, summary):
+        import backtest_analogs as bt
+        assert summary["coverage_p80"] >= bt.run(quantile_method="hazen")["summary"]["coverage_p80"]
+
+    def test_paper_threshold_admits_wrong_family_analogs(self, summary):
+        import backtest_analogs as bt
+        low = bt.run(threshold=0.35)["summary"]
+        assert low["analog_precision"] < summary["analog_precision"] - 0.2
+        assert low["coverage_p80"] < summary["coverage_p80"]
+
+    def test_bm25_runs_end_to_end(self):
+        import backtest_analogs as bt
+        s = bt.run(lexical="bm25")["summary"]
+        assert s["n_queries"] == 24 and not math.isnan(s["coverage_p80"])
