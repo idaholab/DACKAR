@@ -28,6 +28,8 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
+from dackar.utils.nlp.identifiers import IdentifierConfig, find_ids
+
 from ..runner import Context, Method
 
 LOG = "operator_log"
@@ -349,44 +351,6 @@ A4_entities = Method("A4", "entities (NER)", "ner-opm-v1", ["method:A3", "profil
 
 
 # ============================================================================== A5 equipment IDs
-def _find_ids(text: str, mask_re, shapes, not_prefix, xref, skip_word) -> set:
-    """
-    Equipment IDs in one text, found by their written shape.
-
-    The text is uppercased and dates and times are blanked. When ``skip_word`` is set, that word
-    and the token after it are blanked too. Each remaining token (trailing ".", "-" and "_"
-    removed) that is not a cross-reference (``xref``) is tested against the shapes in order; the
-    first shape that matches the whole token decides, and the token is kept unless that shape's
-    first group is one of ``not_prefix``.
-
-    Args:
-        text: str, the entry text
-        mask_re: re.Pattern, the date and time patterns to blank
-        shapes: list, compiled ID shapes (re.Pattern)
-        not_prefix: set, first-group values that mark a token as not an ID
-        xref: re.Pattern, the shape of a cross-reference token (work order and similar numbers)
-        skip_word: str, a word whose following token is never an ID, or None
-
-    Returns:
-        ids: set, the IDs found, uppercased
-    """
-    u = mask_re.sub(" ", text.upper())
-    if skip_word:
-        u = re.sub(rf"\b{re.escape(skip_word)}\s+\S+", " ", u)
-    out = set()
-    for raw in re.findall(r"[A-Za-z0-9][A-Za-z0-9_.\-]*", u):
-        t = raw.rstrip(".-_")
-        if xref.fullmatch(t):
-            continue
-        for rx in shapes:
-            m = rx.fullmatch(t)
-            if m:
-                if not (m.groups() and m.group(1) in not_prefix):
-                    out.add(t)
-                break
-    return out
-
-
 def _equipment_list(ctx: Context) -> pd.DataFrame:
     """
     The plant's equipment list (canonical records of type equipment_master), one row per tag.
@@ -546,14 +510,38 @@ def _a5_list_match(ctx: Context, cfg: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _id_config(p) -> IdentifierConfig:
+    """
+    The identifier finder's configuration for tag-shape mode, from the plant profile.
+
+    Dates and times (``patterns.date``, ``patterns.time``) are blanked first, and so is the token
+    after ``equipment_ids.skip_prefix_word`` when set. Tokens of the cross-reference shape
+    (``equipment_ids.xref_token``) are document references, tried first, so they are never read as
+    equipment; then the equipment shapes (``equipment_ids.shapes``), with the prefixes in
+    ``equipment_ids.not_tag_prefixes`` ruled out.
+
+    Args:
+        p: Profile, the plant profile
+
+    Returns:
+        config: IdentifierConfig, token mode, types ``document_ref`` then ``equipment_id``
+    """
+    cfg = p["equipment_ids"]
+    return IdentifierConfig.from_dict({
+        "mode": "token", "mask": [p.re("date").pattern, p.re("time").pattern],
+        "skip_after": [cfg["skip_prefix_word"]] if cfg.get("skip_prefix_word") else [],
+        "types": [{"label": "document_ref", "shapes": [cfg["xref_token"]]},
+                  {"label": "equipment_id", "shapes": cfg["shapes"], "not_prefixes": cfg["not_tag_prefixes"]}]})
+
+
 def _a5(ctx: Context) -> Dict[str, Any]:
     """
     A5: find equipment IDs in the problem entries by their written shape.
 
     When ``equipment_ids.mode`` is ``list_match``, hands over to ``_a5_list_match``. Otherwise each
-    problem unit's IDs are found with ``_find_ids`` (profile keys ``equipment_ids.shapes``,
-    ``xref_token``, ``not_tag_prefixes`` and ``skip_prefix_word``, and the ``date`` and ``time``
-    patterns). A unit naming more than ``max_ids_per_entry`` IDs is a list, not a statement about
+    problem unit's IDs are found by DACKAR's identifier finder (``dackar.utils.nlp.identifiers``),
+    configured from the profile by ``_id_config`` (keys ``equipment_ids.shapes``, ``xref_token``,
+    ``not_tag_prefixes`` and ``skip_prefix_word``, and the ``date`` and ``time`` patterns). A unit naming more than ``max_ids_per_entry`` IDs is a list, not a statement about
     equipment, and gets none. An ID is recurring at a site when at least ``min_entries`` units in
     at least ``min_months`` distinct months name it. Each recurring ID gets a description read from
     the texts (``_description``, with ``not_description_words``) and its top failure terms from A4.
@@ -576,10 +564,9 @@ def _a5(ctx: Context) -> Dict[str, Any]:
     if cfg.get("mode") == "list_match":
         return _a5_list_match(ctx, cfg)
     E = ctx.data["problem_units"]
-    mask_re = re.compile(p.re("date").pattern + "|" + p.re("time").pattern)
     shapes = [re.compile(s) for s in cfg["shapes"]]
-    xref = re.compile(cfg["xref_token"])
-    ids = E["text"].map(lambda t: _find_ids(t, mask_re, shapes, set(cfg["not_tag_prefixes"]), xref, cfg.get("skip_prefix_word")))
+    idcfg = _id_config(p)
+    ids = E["text"].map(lambda t: {x.text for x in find_ids(t, idcfg, labels=["equipment_id"])})
     listed = ids.map(len) > int(cfg["max_ids_per_entry"])
     ids = ids.where(~listed, other=pd.Series([set()] * len(ids), index=ids.index))
     ctx.data["equipment_ids"] = ids

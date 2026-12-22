@@ -112,8 +112,50 @@ def test_platform_preset_matches_the_default_profile():
     assert equip["shapes"] == eq["shapes"] and equip["not_prefixes"] == eq["not_tag_prefixes"]
 
 
+
+
+# The knowledge platform's finder before it moved onto this module (pipeline/methods/core.py,
+# removed when A5 switched over), kept here as the frozen reference for the platform preset.
+def _legacy_platform_find_ids(text: str, mask_re, shapes, not_prefix, xref, skip_word) -> set:
+    """
+    Equipment IDs in one text, found by their written shape.
+
+    The text is uppercased and dates and times are blanked. When ``skip_word`` is set, that word
+    and the token after it are blanked too. Each remaining token (trailing ".", "-" and "_"
+    removed) that is not a cross-reference (``xref``) is tested against the shapes in order; the
+    first shape that matches the whole token decides, and the token is kept unless that shape's
+    first group is one of ``not_prefix``.
+
+    Args:
+        text: str, the entry text
+        mask_re: re.Pattern, the date and time patterns to blank
+        shapes: list, compiled ID shapes (re.Pattern)
+        not_prefix: set, first-group values that mark a token as not an ID
+        xref: re.Pattern, the shape of a cross-reference token (work order and similar numbers)
+        skip_word: str, a word whose following token is never an ID, or None
+
+    Returns:
+        ids: set, the IDs found, uppercased
+    """
+    u = mask_re.sub(" ", text.upper())
+    if skip_word:
+        u = re.sub(rf"\b{re.escape(skip_word)}\s+\S+", " ", u)
+    out = set()
+    for raw in re.findall(r"[A-Za-z0-9][A-Za-z0-9_.\-]*", u):
+        t = raw.rstrip(".-_")
+        if xref.fullmatch(t):
+            continue
+        for rx in shapes:
+            m = rx.fullmatch(t)
+            if m:
+                if not (m.groups() and m.group(1) in not_prefix):
+                    out.add(t)
+                break
+    return out
+
+
 def test_platform_preset_equals_the_platform_finder():
-    from dackar.knowledge_platform.pipeline.methods.core import _find_ids
+    _find_ids = _legacy_platform_find_ids
     prof, eq = _platform_profile_cfg()
     mask = re.compile(prof["patterns"]["date"]["pattern"] + "|" + prof["patterns"]["time"]["pattern"])
     shapes = [re.compile(s) for s in eq["shapes"]]

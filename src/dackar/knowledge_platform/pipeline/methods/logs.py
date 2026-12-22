@@ -13,6 +13,8 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
+from dackar.utils.nlp.identifiers import IdentifierConfig, find_ids
+
 from ..profile import Profile
 from ..runner import Context, Method
 
@@ -232,14 +234,19 @@ def threads(ctx: Context):
     df = _log(ctx)
     df["etype"] = df["entry_type"].astype("string").str.strip().str.upper() if "entry_type" in df else pd.NA
     df = df[(df["text"] != "") & df["ts"].notna()]
-    date_re, time_re, wo_re = p.re("date"), p.re("time"), p.re("wo")
+    date_re, time_re = p.re("date"), p.re("time")
+    # work-order citations through DACKAR's identifier finder: the profile's pattern, searched for;
+    # its first group is the number
+    spec = p["patterns"]["wo"]
+    wo_cfg = IdentifierConfig.from_dict({"mode": "search", "types": [
+        {"label": "work_order", "shapes": [("(?x)" if spec.get("verbose") else "") + spec["pattern"]]}]})
     event_re, not_event_re, planned_re = p.re("event"), p.re("not_event"), p.re("planned")
     tag_re, noun_re = p.re("tag"), p.re("noun")
     uniq = pd.Index(df["text"].unique())
     up = [s.upper() for s in uniq]
     clean = [time_re.sub(" ", date_re.sub(" ", s)) for s in up]
     feat = pd.DataFrame({
-        "wos": [sorted({m.group(1).lstrip("0") or "0" for m in wo_re.finditer(s)}) for s in clean],
+        "wos": [sorted({x.text.lstrip("0") or "0" for x in find_ids(s, wo_cfg)}) for s in clean],
         "event": [bool(event_re.search(not_event_re.sub(" ", s))) for s in up],
         "equip": [bool(tag_re.search(s) or noun_re.search(s)) for s in clean],
         "planned": [bool(planned_re.search(s)) for s in up]}, index=uniq)
