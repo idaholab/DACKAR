@@ -94,7 +94,8 @@ def escalation_reason(
         cp_drag_threshold | unknown
 
     ``zero_analogs`` marks the zero-analog rule (D.5): no similar past jobs
-    for work that is on or near the critical path.
+    for work that is on or near the critical path, or whose criticality is
+    unknown.
     """
     if no_options:
         return "no_options"
@@ -132,8 +133,8 @@ ESCALATION_REASON_TEXT: Mapping[str, str] = {
         "risk is unquantified"
     ),
     "no_analogs": (
-        "no similar past jobs exist for work on or near the critical path, so the "
-        "duration cannot be estimated from evidence"
+        "no similar past jobs exist, so the duration cannot be estimated from "
+        "evidence, and the work is not clearly off the critical path"
     ),
     "cp_drag_threshold": "critical-path drag exceeds the auto-escalation threshold",
     "escalate_option": "the recommended option is an explicit escalation",

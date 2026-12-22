@@ -301,5 +301,7 @@ def test_d5_zero_analog_is_monitor_with_no_estimate(execution_results):
     assert rec["decision_status"] == "MONITOR"
     assert rec["executive_summary"]["duration_p50_hours"] is None
     assert rec["history_summary"]["duration_p80_hours"] is None
+    # Stage F's top option is kept for reference but marked not recommended.
+    assert rec["primary_recommendation"]["decision_note"].startswith("Not recommended")
     dd = res["analogs"]["duration_distribution"]
     assert dd["reference_only"] is True and dd["estimate_basis"] == "planned_duration"

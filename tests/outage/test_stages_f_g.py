@@ -699,9 +699,10 @@ class TestDetermineDecisionStatus:
         )
         assert result == "MONITOR"
 
-    def test_n5_no_schedule_impact_defaults_to_non_critical(self):
-        """N5 fix: absent schedule_impact_assessment → criticality defaults to
-        non_critical (permissive MONITOR condition — safe for unknown schedules)."""
+    def test_n5_no_schedule_impact_reads_as_unknown(self):
+        """Absent schedule_impact_assessment → criticality reads as unknown, so
+        with zero analogs the decision escalates: a missing schedule is not
+        treated as safely non-critical (D.5 review fix)."""
         synth = _synth()
         ha = _analogs(confidence_tier="low_confidence", analog_count=0)
         opt = _option("insert_now", cp_impact_hours=0.0)
@@ -709,7 +710,7 @@ class TestDetermineDecisionStatus:
             opt, _intake_result(), ha, {},
             schedule_impact_assessment=None,
         )
-        assert result == "MONITOR"
+        assert result == "ESCALATE"
 
 
 # ===========================================================================
@@ -3361,6 +3362,21 @@ class TestZeroAnalogRule:
     def test_running_lco_clock_escalates(self):
         assert self._decide("defer_to_post_outage", lco_clock_status="unknown") == "ESCALATE"
 
+    def test_explicit_escalation_option_is_never_weakened(self):
+        assert self._decide("escalate_to_management") == "ESCALATE"
+
+    def test_unknown_criticality_escalates(self):
+        # Stage E's no-schedule stub labels criticality "unknown".
+        assert self._decide("defer_to_post_outage", criticality_label="unknown") == "ESCALATE"
+
+    @pytest.mark.parametrize("schedule", [None, {}, {"float_analysis": {}}])
+    def test_missing_schedule_assessment_escalates(self, schedule):
+        result = _synth()._determine_decision_status(
+            _option("defer_to_post_outage"), _intake_result(), self._reference_analogs(), {},
+            schedule_impact_assessment=schedule,
+        )
+        assert result == "ESCALATE"
+
     def test_rule_does_not_apply_with_analogs(self):
         ha = _analogs(analog_count=3, confidence_tier="sme_informed")
         result = _synth()._determine_decision_status(
@@ -3405,6 +3421,67 @@ class TestZeroAnalogRule:
         ref = [e for e in chain if e["source_type"] == "reference_estimate"]
         assert len(ref) == 1 and ref[0]["supports"] is False
         assert "Reference only" in ref[0]["snippet"]
+
+    def test_escalate_without_any_estimate_says_so(self):
+        synth, ha = _synth(), self._reference_analogs()
+        ha["duration_distribution"].update(
+            distribution_type="unknown", p50_hours=None, p80_hours=None,
+            p90_hours=None, estimate_basis="none")
+        schedule = _schedule_impact(criticality_label="critical")
+        summary = synth._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [], ha, schedule,
+            intake_result=_intake_result())
+        text = summary["primary_conclusion"]
+        assert "No duration estimate is available." in text
+        assert "reference estimate" not in text
+        chain = synth._assemble_evidence_chain({}, ha, schedule, {},
+                                               decision_status="ESCALATE")
+        assert not any(e["source_type"] == "reference_estimate" for e in chain)
+        review = synth._determine_analyst_review(
+            "ESCALATE", _intake_result(), ha, {"options": []}, [])
+        assert "no duration estimate is given" in review["reason"]
+
+    def test_escalate_conclusion_does_not_repeat_itself(self):
+        synth, ha = _synth(), self._reference_analogs()
+        summary = synth._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [], ha,
+            _schedule_impact(criticality_label="critical"), intake_result=_intake_result())
+        assert summary["primary_conclusion"].lower().count("no similar past jobs") == 1
+        # When another cause comes first, the missing analogs are still stated.
+        reg = synth._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [], ha,
+            _schedule_impact(), intake_result=_intake_result(has_regulatory=True))
+        assert "No similar past jobs exist." in reg["primary_conclusion"]
+
+    @pytest.mark.parametrize("decision,fragment", [
+        ("MONITOR", "the decision is MONITOR"),
+        ("ESCALATE", "the decision is ESCALATE"),
+    ])
+    def test_primary_option_is_marked_reference_only(self, decision, fragment):
+        block = _synth()._build_primary_recommendation(
+            _option("defer_to_post_outage"), decision_status=decision, zero_analogs=True)
+        assert block["option_type"] == "defer_to_post_outage"
+        assert block["decision_note"].startswith("Not recommended")
+        assert fragment in block["decision_note"]
+
+    def test_primary_option_has_no_note_otherwise(self):
+        synth = _synth()
+        assert "decision_note" not in synth._build_primary_recommendation(
+            _option("defer_to_post_outage"), decision_status="DEFER", zero_analogs=False)
+        assert "decision_note" not in synth._build_primary_recommendation(
+            _option("escalate_to_management"), decision_status="ESCALATE", zero_analogs=True)
+
+    @pytest.mark.parametrize("decision,expected", [
+        ("MONITOR", "no duration estimate is given"),
+        ("ESCALATE", "reference estimate only"),
+    ])
+    def test_analyst_review_reason_matches_what_is_shown(self, decision, expected):
+        review = _synth()._determine_analyst_review(
+            decision, _intake_result(), self._reference_analogs(), {"options": []},
+            ["fallback_distribution_used"])
+        assert expected in review["reason"]
+        assert "validate duration" not in review["reason"]
+        assert "fallback distribution used" not in review["reason"]
 
     def test_escalation_reason_names_the_missing_analogs(self):
         from dackar.outage import policy

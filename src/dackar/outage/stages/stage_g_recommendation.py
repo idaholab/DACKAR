@@ -187,7 +187,11 @@ class RecommendationSynthesizer:
             ),
             "decision_status": decision_status,
             "executive_summary": executive_summary,
-            "primary_recommendation": self._build_primary_recommendation(primary_option),
+            "primary_recommendation": self._build_primary_recommendation(
+                primary_option,
+                decision_status=decision_status,
+                zero_analogs=_analog_count(historical_analogs) == 0,
+            ),
             "regulatory_flags": regulatory_flags,
             "evidence_chain": evidence_chain[: self.config.max_evidence_items],
             "history_summary": history_summary,
@@ -256,15 +260,16 @@ class RecommendationSynthesizer:
         Logic (evaluated in priority order):
             INCONCLUSIVE — primary_option is None (no feasible, regulatory-cleared
                            option exists)
+            ESCALATE     — primary option type is escalate_to_management (an
+                           explicit escalation is never weakened)
             ZERO-ANALOG RULE (D.5) — no similar past jobs (analog_count == 0):
                            never an automatic PROCEED or DEFER.
                 MONITOR  — non-critical work with no fail-closed condition
                            (no regulatory constraint, no running LCO clock,
                            CP impact computed): watch, no duration estimate.
-                ESCALATE — critical or near-critical work, or any fail-closed
-                           condition: analyst review, with the fallback
-                           estimate shown as reference only.
-            ESCALATE     — primary option type is escalate_to_management
+                ESCALATE — critical, near-critical or unknown criticality, or
+                           any fail-closed condition: analyst review, with the
+                           fallback estimate shown as reference only.
             DEFER        — primary option type is defer_to_post_outage
             ESCALATE     — FAIL-CLOSED GATE (outage.policy.is_fail_closed): any
                            non-defer/non-escalate option escalates when an LCO
@@ -278,13 +283,20 @@ class RecommendationSynthesizer:
         ``schedule_impact_assessment`` (N5 fix): criticality_label is read from
         ``schedule_impact_assessment["float_analysis"]["criticality_label"]``
         (not the non-existent ``insertion_options["schedule_summary"]``).  It is
-        optional; when absent, criticality falls back to ``non_critical`` for the
-        zero-analog rule and cp_impact_unavailable reads as False.
+        optional; when absent (or without a criticality label), criticality reads
+        as ``unknown``, so the zero-analog rule escalates instead of treating a
+        missing schedule as safely non-critical, and cp_impact_unavailable reads
+        as False.
         """
         if primary_option is None:
             return _INCONCLUSIVE
 
         option_type: str = primary_option.get("option_type", "")
+
+        # An explicit escalation is never weakened, by the zero-analog rule or
+        # anything else.
+        if option_type == "escalate_to_management":
+            return _ESCALATE
 
         # ── Zero-analog rule (D.5) ────────────────────────────────────────────
         # With no similar past jobs the duration is not evidence-based, so the
@@ -298,9 +310,6 @@ class RecommendationSynthesizer:
             ):
                 return _ESCALATE
             return _MONITOR
-
-        if option_type == "escalate_to_management":
-            return _ESCALATE
 
         # ── Fail-closed regulatory / LCO / CP-impact gate (B4; PR#77 [0]) ─────
         # Shared policy (outage.policy.is_fail_closed): while an LCO clock is
@@ -497,9 +506,12 @@ class RecommendationSynthesizer:
                 "Management review required before action."
             )
             if analog_count == 0:
+                if reason != "no_analogs":
+                    conclusion += " No similar past jobs exist."
                 conclusion += (
-                    " No similar past jobs: the duration shown is a reference "
-                    "estimate only."
+                    " The duration shown is a reference estimate only."
+                    if _has_estimate(dist)
+                    else " No duration estimate is available."
                 )
         elif decision_status == _DEFER:
             conclusion = (
@@ -605,21 +617,41 @@ class RecommendationSynthesizer:
         return ""
 
     def _build_primary_recommendation(
-        self, primary_option: Optional[JsonDict]
+        self,
+        primary_option: Optional[JsonDict],
+        decision_status: Optional[str] = None,
+        zero_analogs: bool = False,
     ) -> Optional[JsonDict]:
         """Extract the primary_recommendation block from the option dict.
 
         Returns None if primary_option is None (maps to INCONCLUSIVE).
+
+        Under the zero-analog rule (D.5) Stage F's top option is kept for
+        reference, but it is not what the tool recommends: ``decision_note``
+        says so, so a MONITOR result never reads as "defer" or "insert now".
         """
         if primary_option is None:
             return None
-        return {
+        block = {
             "option_id": primary_option.get("option_id"),
             "option_type": primary_option.get("option_type"),
             "rationale": primary_option.get("rationale"),
             "cp_impact_hours": primary_option.get("cp_impact_hours"),
             "criticality_label": primary_option.get("criticality_label"),
         }
+        if zero_analogs and block["option_type"] != "escalate_to_management":
+            if decision_status == _MONITOR:
+                block["decision_note"] = (
+                    "Not recommended: no similar past jobs, so the tool does not "
+                    "commit to this option. Shown for reference only; the "
+                    "decision is MONITOR."
+                )
+            elif decision_status == _ESCALATE:
+                block["decision_note"] = (
+                    "Not recommended on its own: no similar past jobs. Shown for "
+                    "reference only; the decision is ESCALATE for management review."
+                )
+        return block
 
     def _assemble_evidence_chain(
         self,
@@ -788,7 +820,7 @@ class RecommendationSynthesizer:
         # ── 5. Reference-only estimate (zero-analog rule, D.5) ────────────────
         dist = historical_analogs.get("duration_distribution") or {}
         withhold, reference_only = _duration_presentation(dist, decision_status)
-        if reference_only and not withhold:
+        if reference_only and not withhold and _has_estimate(dist):
             basis = dist.get("estimate_basis") or "none"
             evidence.append(_make_evidence(
                 source_type="reference_estimate",
@@ -950,15 +982,29 @@ class RecommendationSynthesizer:
             (historical_analogs.get("duration_distribution") or {})
             .get("confidence_tier", "low_confidence")
         )
-        if dist_tier == "low_confidence":
-            reasons.append(
-                "low-confidence duration estimate — SME input required to validate duration"
-            )
-
-        if _FLAG_FALLBACK in attention_flags:
-            reasons.append(
-                "fallback distribution used — no analogous historical events found"
-            )
+        dist = historical_analogs.get("duration_distribution") or {}
+        if dist.get("reference_only"):
+            # Zero-analog rule (D.5): one reason instead of the generic
+            # low-confidence and fallback lines, worded for what is shown.
+            if decision_status == _MONITOR or not _has_estimate(dist):
+                reasons.append(
+                    "no similar past jobs — no duration estimate is given; SME "
+                    "input required before the work is scheduled"
+                )
+            else:
+                reasons.append(
+                    "no similar past jobs — the duration shown is a reference "
+                    "estimate only; SME input required before it is used"
+                )
+        else:
+            if dist_tier == "low_confidence":
+                reasons.append(
+                    "low-confidence duration estimate — SME input required to validate duration"
+                )
+            if _FLAG_FALLBACK in attention_flags:
+                reasons.append(
+                    "fallback distribution used — no analogous historical events found"
+                )
 
         # §6 exit criterion: high unknown abbreviation rate makes NER-derived
         # causal chains unreliable — analyst must verify entity extraction
@@ -1044,11 +1090,19 @@ def _analog_count(historical_analogs: JsonDict) -> int:
 
 
 def _criticality_label(schedule_impact_assessment: Optional[JsonDict]) -> str:
-    """Stage E criticality label; ``non_critical`` when no assessment exists."""
+    """Stage E criticality label; ``unknown`` when no assessment or label exists.
+
+    A missing schedule must not read as safely non-critical.
+    """
     return (
         ((schedule_impact_assessment or {}).get("float_analysis") or {})
-        .get("criticality_label", "non_critical")
-    ) or "non_critical"
+        .get("criticality_label")
+    ) or "unknown"
+
+
+def _has_estimate(dist: JsonDict) -> bool:
+    """True when the duration distribution carries a p50 or p80 value."""
+    return dist.get("p50_hours") is not None or dist.get("p80_hours") is not None
 
 
 def _duration_presentation(dist: JsonDict, decision_status: Optional[str]) -> tuple:
