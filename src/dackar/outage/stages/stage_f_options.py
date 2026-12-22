@@ -108,6 +108,9 @@ _POSTURE_TO_URGENCY: Dict[str, float] = {
     "partial":                  0.50,   # moderate evidence
     "weak":                     0.20,
     "insufficient_data":        0.40,   # neutral
+    "not_assessed":             0.50,   # Stage C off (default): the urgency term
+                                        # is identical for action and non-action
+                                        # options, so it cannot change the ranking
 }
 
 

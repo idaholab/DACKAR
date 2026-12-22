@@ -710,6 +710,8 @@ def run_pipeline(
     timeline = stage_b.build(activity, intake, run_ctx)
 
     # ── Stage C: Temporal Chain Scoring ──────────────────────────────────────
+    # Stage C stays on here, unlike the platform default (orchestrator
+    # run_temporal_chain=False), so the PHM paper's scenarios reproduce.
     stage_c = TemporalChainScorer()
     temporal = stage_c.score(activity, timeline, run_ctx)
 

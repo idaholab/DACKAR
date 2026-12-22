@@ -31,6 +31,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+# Stage C's module is standard-library only; this keeps the orchestrator
+# free of backend dependencies.
+from ..stages.stage_c_temporal_chain import not_assessed_chain
 from .protocols import (
     ActivityIntakeProcessor,
     ArtifactStore,
@@ -569,6 +572,7 @@ class OutageActivityOrchestrator:
             "config": {
                 "persist_intermediate_artifacts": self.config.persist_intermediate_artifacts,
                 "stop_on_validation_error": self.config.stop_on_validation_error,
+                "run_temporal_chain": self.config.run_temporal_chain,
                 # unknown_abbreviation_rate_warning is consumed by the
                 # orchestrator's own analyst-review gating (below), so it is
                 # reported here.  Per-stage thresholds (near-critical float,
@@ -710,6 +714,14 @@ class OutageActivityOrchestrator:
             LOGGER.debug("Stage C skipped — using pre-computed temporal_event_chain")
             self._validate_and_persist(run_id, "temporal_event_chain", precomputed)
             return precomputed
+
+        if not self.config.run_temporal_chain:
+            LOGGER.info("Stage C — off (run_temporal_chain=False); chain not assessed (run=%s)",
+                        run_id)
+            temporal_event_chain = not_assessed_chain(
+                emergent_activity, component_event_timeline, run_context)
+            self._validate_and_persist(run_id, "temporal_event_chain", temporal_event_chain)
+            return temporal_event_chain
 
         LOGGER.info("Stage C — temporal chain scoring (run=%s)", run_id)
         temporal_event_chain = self.temporal_chain_scorer.score(

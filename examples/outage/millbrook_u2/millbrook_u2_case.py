@@ -67,7 +67,8 @@ from generate_dataset import cpm  # noqa: E402
 
 from dackar.outage.stages.stage_a_intake import ActivityIntakeProcessor  # noqa: E402
 from dackar.outage.stages.stage_b_kg_timeline import KGTimelineBuilder  # noqa: E402
-from dackar.outage.stages.stage_c_temporal_chain import TemporalChainScorer  # noqa: E402
+from dackar.outage.stages.stage_c_temporal_chain import (  # noqa: E402
+    TemporalChainScorer, not_assessed_chain)
 from dackar.outage.stages.stage_d_analogs import (  # noqa: E402
     HistoricalAnalogRetriever,
     _DictActivityCase,
@@ -376,8 +377,13 @@ def _without_placeholder_score_warning():
         logger.removeFilter(flt)
 
 
-def run_scenario(name: str, run_id: Optional[str] = None) -> JsonDict:
-    """Run Stages A-G for one RF-22 scenario; returns one artifact per stage."""
+def run_scenario(name: str, run_id: Optional[str] = None, *,
+                 run_temporal_chain: bool = False) -> JsonDict:
+    """Run Stages A-G for one RF-22 scenario; returns one artifact per stage.
+
+    Stage C (temporal chain) is off by default, as in the orchestrator; pass
+    ``run_temporal_chain=True`` to score the chain.
+    """
     spec = SCENARIO_SPECS[name]
     run_id = run_id or f"MILLBROOK-U2::{name}"
     activity = _activity(name)
@@ -387,7 +393,10 @@ def run_scenario(name: str, run_id: Optional[str] = None) -> JsonDict:
     timeline = KGTimelineBuilder(
         kg_driver=_kg_driver(spec["component_id"], spec["system_id"])
     ).build(activity, intake, run_ctx)
-    temporal = TemporalChainScorer().score(activity, timeline, run_ctx)
+    if run_temporal_chain:
+        temporal = TemporalChainScorer().score(activity, timeline, run_ctx)
+    else:
+        temporal = not_assessed_chain(activity, timeline, run_ctx)
     with _without_placeholder_score_warning():
         analogs = HistoricalAnalogRetriever(
             retrieval_index=_StubRetrievalIndex(analog_pool(spec["component_id"]))

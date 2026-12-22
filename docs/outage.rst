@@ -63,7 +63,11 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
 - **B. KG + timeline** (``stage_b_kg_timeline``) — build knowledge-graph
   context and the schedule timeline.
 - **C. Temporal chain** (``stage_c_temporal_chain``) — assemble the temporal
-  chain of activities and precursors.
+  chain of activities and precursors.  Off by default
+  (``OutageOrchestratorConfig.run_temporal_chain = False``): causal attribution
+  from CR/WO timing is not reliable enough on plant data, so downstream stages
+  receive an empty chain with posture ``not_assessed``, which option scoring
+  treats as neutral.
 - **D. Analogs** (``stage_d_analogs``) — retrieve analogous historical
   activities.
 - **E. Schedule** (``stage_e_schedule``) — schedule-network / critical-path and
