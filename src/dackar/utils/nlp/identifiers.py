@@ -49,8 +49,8 @@ class IdentifierType:
         not_prefixes: list of str, optional, prefixes (first capturing group) that mean the token is
             not an identifier at all; such a token is not tried against later types
         cue_words: list of str, optional, words one of which must come right before the identifier
-            (optionally followed by ``#``, ``:`` or ``.``), for example ``["WO", "W/O"]``; when the cue
-            is missing the token is tried against the later types
+            (optionally followed by ``#``, ``NO.`` or ``NUMBER``, and ``:``, ``.`` or ``-``), for example
+            ``["WO", "W/O"]``; when the cue is missing the token is tried against the later types
     """
     label: str
     shapes: List[str]
@@ -101,8 +101,10 @@ class IdentifierConfig:
         self._mask = re.compile("|".join(f"(?:{p})" for p in self.mask)) if self.mask else None
         self._skip = [re.compile(rf"\b{re.escape(w)}\s+\S+") for w in self.skip_after]
         self._reject = [re.compile(p) for p in self.reject]
-        self._cues = {t.label: re.compile(r"(?:^|[^A-Za-z0-9])(?:" + "|".join(re.escape(c) for c in t.cue_words)
-                                          + r")\s*[#:.]?\s*$", 0 if self.uppercase else re.IGNORECASE)
+        # keyed by the type entry, not its label: a label may have two entries (prefixed shapes
+        # without a cue, plain numbers with one)
+        self._cues = {id(t): re.compile(r"(?:^|[^A-Za-z0-9])(?:" + "|".join(re.escape(c) for c in t.cue_words)
+                                          + r")\s*(?:#|NO\.?|NUMBER)?\s*[#:.\-]?\s*$", 0 if self.uppercase else re.IGNORECASE)
                       for t in self.types if t.cue_words}
 
     @classmethod
@@ -213,7 +215,7 @@ def _cued(cfg: IdentifierConfig, t: IdentifierType, text: str, start: int) -> bo
     Returns:
         cued: bool, whether the cue condition holds
     """
-    rx = cfg._cues.get(t.label)
+    rx = cfg._cues.get(id(t))
     return rx is None or bool(rx.search(text[max(0, start - 24):start]))
 
 
