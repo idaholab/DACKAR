@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import random
 import re
@@ -511,7 +512,7 @@ def _renumber(records: List[Dict[str, Any]], id_key: str, prefix: str,
 
 def generate(seed: int = SEED) -> Dict[str, Any]:
     rng = random.Random(seed)
-    schedule_doc = json.loads(SCHEDULE_FILE.read_text())
+    schedule_doc = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
     rf22_tasks = {t["task_id"]: t for t in schedule_doc["tasks"]}
     rf22_cpm = cpm(schedule_doc["tasks"])
     rf22_t0 = dt.datetime.combine(OUTAGE_START["RF-22"], dt.time(0))
@@ -841,6 +842,18 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
     }
 
 
+def content_digest(path: Path) -> str:
+    """SHA-256 of a JSON file's content, independent of line endings and layout.
+
+    Git may check text files out with CRLF line endings (Windows), so a hash
+    of the raw bytes is not stable across platforms; this hashes the parsed
+    JSON in canonical form instead.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _finalize(data: Dict[str, Any]) -> str:
     data["metadata"]["counts"] = {
         k: len(data[k]) for k in
@@ -856,12 +869,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     text = _finalize(generate())
     if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text() != text:
+        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text:
             print(f"{OUTPUT.name} is out of date; run generate_dataset.py", file=sys.stderr)
             return 1
         print(f"{OUTPUT.name} is up to date")
         return 0
-    OUTPUT.write_text(text)
+    # UTF-8 and LF on every platform, so the file is identical on Windows.
+    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
     counts = json.loads(text)["metadata"]["counts"]
     print(f"wrote {OUTPUT.name}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     return 0

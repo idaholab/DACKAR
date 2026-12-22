@@ -136,8 +136,9 @@ Keep these in mind when presenting results from this case:
 ## Provenance
 
 `rf22_schedule.json` is a verbatim copy of LOGOS
-`doc/demos/rcpsp/outage_demo/npp_outage.json` (LOGOS commit `5a09f88`,
-SHA-256 prefix `2bc3bcc4d2a39fe2`). LOGOS is Apache-2.0, like DACKAR. It is
+`doc/demos/rcpsp/outage_demo/npp_outage.json` (LOGOS commit `5a09f88`;
+content digest `75688d09250c4182` from `generate_dataset.content_digest`,
+which hashes the parsed JSON so it does not depend on line endings). LOGOS is Apache-2.0, like DACKAR. It is
 copied rather than imported because DACKAR does not depend on LOGOS. If the
 LOGOS file changes, copy it again, rerun `generate_dataset.py` and update the
 pinned values in `test_millbrook_u2.py`.

@@ -88,7 +88,7 @@ NEAR_CRITICAL_FLOAT_HOURS = 8.0  # ScheduleImpactConfig.near_critical_float_thre
 
 @lru_cache(maxsize=1)
 def _dataset() -> JsonDict:
-    return json.loads(DATASET_FILE.read_text())
+    return json.loads(DATASET_FILE.read_text(encoding="utf-8"))
 
 
 def load_dataset() -> JsonDict:
@@ -98,7 +98,7 @@ def load_dataset() -> JsonDict:
 
 def load_rf22_schedule() -> JsonDict:
     """The RF-22 outage schedule (the LOGOS 68-activity outage example)."""
-    return json.loads(SCHEDULE_FILE.read_text())
+    return json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
 
 
 def load_planning_dataset() -> JsonDict:

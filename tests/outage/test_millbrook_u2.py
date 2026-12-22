@@ -43,7 +43,6 @@ the marker and update the pinned register.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 
 import pytest
@@ -59,7 +58,7 @@ import pipeline as planning_pipeline
 
 def test_dataset_is_reproducible_from_its_seed():
     fresh = generate_dataset._finalize(generate_dataset.generate())
-    assert fresh == generate_dataset.OUTPUT.read_text(), (
+    assert fresh == generate_dataset.OUTPUT.read_text(encoding="utf-8"), (
         "millbrook_u2_dataset.json is out of date: run generate_dataset.py")
 
 
@@ -74,9 +73,10 @@ def test_dataset_size_matches_the_paper_description():
 
 
 def test_rf22_schedule_is_the_logos_outage_example():
-    # Copied from LOGOS doc/demos/rcpsp/outage_demo/npp_outage.json (see README).
-    digest = hashlib.sha256(u2.SCHEDULE_FILE.read_bytes()).hexdigest()
-    assert digest.startswith("2bc3bcc4d2a39fe2")
+    # Copied from LOGOS doc/demos/rcpsp/outage_demo/npp_outage.json (see
+    # README).  The digest is of the parsed JSON, so it does not depend on the
+    # line endings git checks the file out with.
+    assert generate_dataset.content_digest(u2.SCHEDULE_FILE).startswith("75688d09250c4182")
     schedule = u2.load_rf22_schedule()
     assert schedule["outage"]["start_date"].startswith("2025-04-07")
     assert len(schedule["tasks"]) == 68
