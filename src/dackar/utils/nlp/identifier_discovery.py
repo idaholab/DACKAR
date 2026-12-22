@@ -35,9 +35,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+import numpy as np
 import pandas as pd
 
-from .identifiers import TOKEN, IdentifierConfig, PRESETS
+from .identifiers import CUE_TAIL, PRESETS, TOKEN, IdentifierConfig, join_patterns, upper_same_length
 
 # Cue words that mark a document identifier, by type. A plant can pass its own.
 DEFAULT_CUES: Dict[str, List[str]] = {
@@ -191,8 +192,8 @@ def discover_shapes(texts: Iterable[str], dates: Optional[Sequence[Any]] = None,
 
     Args:
         texts: iterable of str, the texts (distinct texts are enough; each is read once)
-        dates: list, optional, aligned with ``texts``: a date, or a list of dates, per text; enables
-            the recurrence evidence
+        dates: sequence, optional, aligned with ``texts`` by position: a date, or several dates (a
+            list, array or Series), per text; enables the recurrence evidence
         words: set of str, optional, lowercase equipment words (default: ``equipment_words()``;
             pass an empty set to skip the context evidence)
         cues: dict, optional, cue words by type (default ``DEFAULT_CUES``)
@@ -218,10 +219,11 @@ def discover_shapes(texts: Iterable[str], dates: Optional[Sequence[Any]] = None,
     words = equipment_words() if words is None else {w.lower() for w in words}
     cues = cues or DEFAULT_CUES
     mask = list(mask if mask is not None else PRESETS["platform_default"]["mask"])
-    mask_rx = re.compile("|".join(f"(?:{p})" for p in mask)) if mask else re.compile(r"(?!)")
+    mask_rx = join_patterns(mask) or re.compile(r"(?!)")
     cue_of = {c.upper(): t for t, cs in cues.items() for c in cs}
     cue_rx = re.compile(r"(?:^|[^A-Z0-9])(" + "|".join(re.escape(c) for c in sorted(cue_of, key=len, reverse=True))
-                        + r")\s*(?:#|NO\.?|NUMBER)?\s*[#:.\-]?\s*$")
+                        + ")" + CUE_TAIL)
+    cue_window = max(map(len, cue_of), default=0) + 16
 
     fam = collections.defaultdict(lambda: {"n": 0, "tokens": collections.Counter(), "texts": 0, "ctx": 0,
                                            "cued": 0, "cue": collections.Counter(), "look": 0,
@@ -230,15 +232,21 @@ def discover_shapes(texts: Iterable[str], dates: Optional[Sequence[Any]] = None,
                                                                                       "ctx": 0, "cued": 0, "cue": collections.Counter()})})
     months = collections.defaultdict(set)              # token: months seen
     texts = list(texts)
+    dates = list(dates) if dates is not None else None         # by position, whatever the index
     for k, text in enumerate(texts):
-        if not text:
+        if not isinstance(text, str) or not text:               # missing values
             continue
-        u = mask_rx.sub(lambda m: " " * len(m.group(0)), text.upper())
+        u = mask_rx.sub(lambda m: " " * len(m.group(0)), upper_same_length(text))
         toks = [(m.start(), m.group(0).rstrip(".-_")) for m in TOKEN.finditer(u)]
         lowered = [t.lower() for _, t in toks]
         seen_fams = set()
         when = dates[k] if dates is not None else None
-        when = [] if when is None else (list(when) if isinstance(when, (list, tuple, set)) else [when])
+        if when is None or (np.isscalar(when) and pd.isna(when)):
+            when = []
+        elif isinstance(when, (list, tuple, set, np.ndarray, pd.Series, pd.Index)):
+            when = list(when)
+        else:
+            when = [when]
         for i, (start, tok) in enumerate(toks):
             if not _candidate(tok, min_digits):
                 continue
@@ -253,7 +261,7 @@ def discover_shapes(texts: Iterable[str], dates: Optional[Sequence[Any]] = None,
             f["suffix"].add(len(runs[-1]) if len(runs) > len(key) else 0)
             near = lowered[max(0, i - window):i] + lowered[i + 1:i + 1 + window]
             ctx = any(w in words for w in near)
-            m = cue_rx.search(u[max(0, start - 24):start])
+            m = cue_rx.search(u[max(0, start - cue_window):start])
             own = runs[0] if runs[0].isalpha() and runs[0] in cue_of else None
             cue = own or (m.group(1) if m else None)         # the token's own prefix is the more specific cue
             look = any(rx.fullmatch(tok) for rx in LOOKALIKES)

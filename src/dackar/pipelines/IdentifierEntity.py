@@ -8,8 +8,6 @@ from spacy.util import filter_spans
 
 from ..utils.nlp.identifiers import IdentifierConfig, find_ids, preset as identifier_preset
 
-import logging
-logger = logging.getLogger(__name__)
 
 # The identifier as kept (uppercased, normalized by the configuration) and the shape that matched
 if not Span.has_extension('identifier'):
@@ -99,9 +97,6 @@ class IdentifierEntity(object):
     """
     newEnts = []
     for x in find_ids(doc.text, self.config, labels=self.labels):
-      if x.start is None:
-        logger.debug("identifier %s has no character offsets; skipped", x.text)
-        continue
       # alignment_mode="expand" covers identifiers that the tokenizer splits ("P", "-", "101")
       span = doc.char_span(x.start, x.end, label=x.label, alignment_mode="expand")
       if span is None:

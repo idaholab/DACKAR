@@ -141,3 +141,23 @@ def test_plain_numbers_are_typed_only_by_their_cue(found):
     cfg = to_config(found)
     ids = find_ids("WO NO. 4471230 and WO# 4471231-01; reading 4471232; limits 10-15", cfg)
     assert [(x.label, x.text) for x in ids if x.label != "equipment_id"] == [("work_order", "4471230")]
+
+
+def test_lowercase_cues_carry_into_the_configuration():
+    texts = [f"wo {4400000 + i} written for pump P-{100 + i % 7}" for i in range(60)]
+    d = discover_shapes(texts, words={"pump"}, cues={"work_order": ["wo"]})
+    assert [(x.label, x.text) for x in find_ids("WO 4471230", to_config(d))] == [("work_order", "4471230")]
+
+
+def test_dates_by_position_from_pandas_and_missing_texts(plant):
+    texts, dates, _ = plant
+    idx = range(1000, 1000 + len(texts))
+    s_texts, s_dates = pd.Series(texts, index=idx), pd.Series(dates, index=idx)
+    a = discover_shapes(s_texts, s_dates, words=WORDS).families.set_index("family")
+    b = discover_shapes(texts, dates, words=WORDS).families.set_index("family")
+    assert a["recurring"].equals(b["recurring"])
+    per_text = [pd.DatetimeIndex([d, d + pd.Timedelta(days=40)]) for d in dates]        # several dates per text
+    assert discover_shapes(texts, per_text, words=WORDS).families.set_index("family").loc["A-9", "recurring"] >= \
+        b.loc["A-9", "recurring"]
+    with_nan = discover_shapes(list(texts) + [float("nan"), None], list(dates) + [pd.NaT, None], words=WORDS)
+    assert with_nan.families.set_index("family").loc["A-9", "occurrences"] == b.loc["A-9", "occurrences"]

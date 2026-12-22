@@ -223,3 +223,54 @@ types:
   - {label: equipment_id, shapes: ['([A-Z]{1,3})-\\d{1,5}'], not_prefixes: [U]}
 """))
     assert cfg.labels() == ["equipment_id"] and [x.text for x in find_ids("P-1 U-2", cfg)] == ["P-1"]
+
+
+# ------------------------------------------------------------- regressions from the branch review
+def test_search_mode_resolves_types_like_token_mode():
+    cfg = IdentifierConfig.from_dict({"mode": "search", "types": [
+        {"label": "work_order", "shapes": [r"(WO-\d+)"]}, {"label": "equipment_id", "shapes": [r"([A-Z]{1,3}-\d+)"]}]})
+    assert [(x.label, x.text) for x in find_ids("WO-12345 and P-101", cfg)] == [("work_order", "WO-12345"), ("equipment_id", "P-101")]
+    assert [x.text for x in find_ids("WO-12345", cfg, labels=["equipment_id"])] == []
+
+
+def test_a_copied_or_pickled_configuration_keeps_its_cue_words():
+    import copy
+    import pickle
+    cfg = IdentifierConfig.from_dict({"types": [{"label": "work_order", "shapes": [r"\d{7}"], "cue_words": ["WO"]}]})
+    for c in (cfg, copy.deepcopy(cfg), pickle.loads(pickle.dumps(cfg))):
+        assert find_ids("reading 4471230 gpm", c) == [] and [x.text for x in find_ids("WO 4471230", c)] == ["4471230"]
+
+
+def test_list_settings_may_be_written_in_any_case():
+    cfg = IdentifierConfig.from_dict({"reject_prefixes": ["cr"], "skip_after": ["tag"], "types": [
+        {"label": "work_order", "shapes": [r"\d{7}"], "cue_words": ["wo"]},
+        {"label": "equipment_id", "shapes": [r"([A-Z]{1,3})-\d+"], "not_prefixes": ["u"]}]})
+    assert [x.text for x in find_ids("CR-123 tag P-1 U-2 P-3 wo 4471230", cfg)] == ["P-3", "4471230"]
+
+
+def test_long_cue_phrases_are_found():
+    cfg = IdentifierConfig.from_dict({"types": [{"label": "condition_report", "shapes": [r"\d{7}"], "cue_words": ["CONDITION REPORT"]}]})
+    assert [x.text for x in find_ids("CONDITION REPORT NUMBER: 1234567", cfg)] == ["1234567"]
+
+
+def test_max_ids_counts_only_the_types_asked_for():
+    cfg = IdentifierConfig.from_dict({"max_ids": 3, "types": [
+        {"label": "document_ref", "shapes": [r"WO-\d+"]}, {"label": "equipment_id", "shapes": [r"([A-Z])-\d+"]}]})
+    assert [x.text for x in find_ids("WO-1 WO-2 WO-3 P-101 P-102", cfg, labels=["equipment_id"])] == ["P-101", "P-102"]
+
+
+def test_mask_patterns_with_a_global_flag_still_join():
+    cfg = IdentifierConfig.from_dict({"mask": [r"(?i)\b\d{1,2}-[a-z]{3}-\d{4}\b", r"\b\d{1,2}:\d{2}\b"],
+                                      "types": [{"label": "equipment_id", "shapes": [r"([A-Z]{1,3})-\d+"]}]})
+    assert [x.text for x in find_ids("on 12-mar-2024 at 10:30 P-101 tripped", cfg)] == ["P-101"]
+
+
+def test_offsets_hold_when_uppercasing_would_change_the_length():
+    text = "Pumpe P-101 außer Betrieb; WO-123456"
+    ids = find_ids(text, preset("platform_default"))
+    assert [(x.label, x.text) for x in ids] == [("equipment_id", "P-101"), ("document_ref", "WO-123456")]
+    assert all(text[x.start:x.end] == x.raw for x in ids)
+
+
+def test_missing_texts_give_no_identifiers():
+    assert find_ids(float("nan"), preset("platform_default")) == [] and find_ids(None, preset("rca_default")) == []
