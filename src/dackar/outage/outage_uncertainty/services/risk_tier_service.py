@@ -17,9 +17,15 @@ Tier definitions
     and was on the critical path.
 
 ``sme_informed``
-    Partial causal evidence, or an escalating trend with no emergent precedent,
-    or a component-class override by SME (e.g. progressive degradation
-    mechanisms where the causal model under-weights historical CRs).
+    Partial causal evidence (``causal_score >= 0.5``), or an escalating trend
+    (the trend path), or a component-class override by SME (e.g. progressive
+    degradation mechanisms where the causal model under-weights historical
+    CRs).
+
+``monitor``
+    Some causal evidence (``0 < causal_score < 0.5``, e.g. a single prior
+    emergent event) without an escalating trend: kept visible on the
+    register, but too weak to justify pre-staging.
 
 ``low_confidence_watch``
     Weak trend signal only — monitor but do not proactively allocate schedule
@@ -34,13 +40,20 @@ Tier assignment rules (applied in priority order)
    → ``sme_informed``, ``sme_override_predictable_progressive_degradation``
 2. ``causal_score >= 1.5``
    → ``data_supported``, ``strong_causal_evidence``
-3. ``causal_score > 0``
+3. ``causal_score >= 0.5``
    → ``sme_informed``, ``partial_causal_evidence``
-4. ``causal_score == 0.0`` AND ``trend_label == "escalating"``
-   → ``sme_informed``, ``escalating_trend_no_emergent_precedent``
-5. ``trend_label == "moderate"``
+4. ``trend_label == "escalating"`` (the trend path, T >= 0.5)
+   → ``sme_informed``, ``escalating_trend_no_emergent_precedent`` when
+   ``causal_score == 0``, else ``escalating_trend_weak_causal_evidence``
+5. ``causal_score > 0``
+   → ``monitor``, ``weak_causal_evidence``
+6. ``trend_label == "moderate"``
    → ``low_confidence_watch``, ``weak_trend_signal``
-6. else → ``None``, ``None``
+7. else → ``None``, ``None``
+
+Rules 3-5 follow the PHM paper (Section 4.3): a component enters the register
+through ``causal_score >= 0.5`` or an escalating trend; weaker causal evidence
+is listed as MONITOR (risk platform plan item D.8).
 
 Intended caller
 ---------------
@@ -57,9 +70,13 @@ JsonDict = Dict[str, Any]
 TIER_PRIORITY: Dict[Optional[str], int] = {
     "data_supported":       0,
     "sme_informed":         1,
-    "low_confidence_watch": 2,
-    None:                   3,
+    "monitor":              2,
+    "low_confidence_watch": 3,
+    None:                   4,
 }
+
+#: Lowest causal score that enters the register on evidence alone (rule 3).
+SME_INFORMED_MIN_SCORE = 0.5
 
 
 class RiskTierService:
@@ -109,10 +126,14 @@ class RiskTierService:
             )
         if causal_score >= 1.5:
             return "data_supported", "strong_causal_evidence"
-        if causal_score > 0:
+        if causal_score >= SME_INFORMED_MIN_SCORE:
             return "sme_informed", "partial_causal_evidence"
-        if causal_score == 0.0 and trend_label == "escalating":
+        if trend_label == "escalating":
+            if causal_score > 0:
+                return "sme_informed", "escalating_trend_weak_causal_evidence"
             return "sme_informed", "escalating_trend_no_emergent_precedent"
+        if causal_score > 0:
+            return "monitor", "weak_causal_evidence"
         if trend_label == "moderate":
             return "low_confidence_watch", "weak_trend_signal"
         return None, None

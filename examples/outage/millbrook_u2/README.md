@@ -30,22 +30,24 @@ dataset, which is not available; see `tests/outage/test_paper_regression.py`.
 Each component's history is written out in `PROFILES` in the generator
 (degradation and observation CRs per cycle, and emergent work on or off the
 critical path). The random generator only fills in dates, durations and IDs.
-Tiers below are what today's code gives (Eq. 1 trend, Eq. 2 risk score, with
-N = 5 training outages).
+Tiers below are what the code gives (Eq. 1 trend, Eq. 2 risk score, with
+N = 5 training outages). Eq. 1's frequency term compares the degradation CRs
+of the earliest two training cycles (RF-17, RF-18) with the most recent two
+(RF-20, RF-21).
 
-| Component | Case | Risk score | Tier today | Emerged in RF-22 |
+| Component | Case | Risk score | Tier | Emerged in RF-22 |
 |---|---|---|---|---|
 | 2RCS-P-001A RCP-1 seal | Strong evidence, 5 of 5, critical path | 2.0 | DATA-SUPPORTED | Yes (seal leak at RCS leak check) |
 | 2EGS-G-001A EDG-1 | Strong evidence, 4 of 5, critical path | 1.6 | DATA-SUPPORTED | Yes |
 | 2RCS-E-001A SG-1 tubes | 4 of 5, SME override (progressive wear) | 1.6 | SME-INFORMED | Yes |
 | 2RHS-P-001A RHR pump A | Moderate, 2 of 5, critical path | 0.8 | SME-INFORMED | No |
 | 2RCS-S-014A snubbers | Moderate, 3 of 5, off critical path | 0.6 | SME-INFORMED | Yes |
-| 2FWS-P-001A MFW pump A | **D.8** one emergent outage, critical path | 0.4 | SME-INFORMED | No |
-| 2CCW-P-001A CCW pump A | **D.8** one emergent outage, off critical path | 0.2 | SME-INFORMED | No |
 | 2SIS-V-012A ECCS valve A | First failure: escalating trend, no emergent history | 0.0 | SME-INFORMED (trend) | Yes |
-| 2TBS-B-003A turbine bearing | **D.10** high but stable overrun (about 1.30) | 0.0 | SME-INFORMED (trend) | No |
-| 2AFW-P-001A AFW pump A | **D.11** early CR burst (RF-18) that died out | 0.0 | SME-INFORMED (trend) | No |
+| 2FWS-P-001A MFW pump A | **D.8** one emergent outage, critical path | 0.4 | MONITOR | No |
+| 2CCW-P-001A CCW pump A | **D.8** one emergent outage, off critical path | 0.2 | MONITOR | No |
 | 2RCS-H-001A pressurizer heaters | Weak trend | 0.0 | WATCH | No |
+| 2TBS-B-003A turbine bearing | **D.10** high but stable overrun (about 1.30) | 0.0 | WATCH | No |
+| 2AFW-P-001A AFW pump A | **D.11** early CR burst (RF-18) that died out | 0.0 | WATCH | No |
 | 2EPS-B-001B bus 1B | Emergent work with no preceding CR | 0.0 | — | Yes (missed) |
 | 10 others | Stable, or known degradation with no emergent work | 0.0 | — | No |
 
@@ -53,9 +55,19 @@ RF-22 also has emergent work on 2AFW-V-033A, an AFW drain valve that is not in
 the component list (no history, no analogs).
 
 The D.8, D.10 and D.11 rows are the acceptance cases for those
-risk-platform plan items: `tests/outage/test_millbrook_u2.py` has a strict
-xfail for each that turns red when the item lands. D.5 (the zero-analog rule)
-is implemented; the AFW drain-valve scenario below is its acceptance case.
+risk-platform plan items, all implemented (`TestPhase1DAcceptance` in
+`tests/outage/test_millbrook_u2.py`):
+
+- **D.8:** a risk score between 0 and 0.5 without an escalating trend is listed
+  as MONITOR, with no pre-staging action (previously SME-INFORMED).
+- **D.10:** an overrun adds to the trend only when its mean is above 1.15 and
+  it is worsening (previously any mean above 1.15: the bearing scored 0.6,
+  escalating).
+- **D.11:** the frequency trend compares the recent half of the training cycles
+  with the earliest half (previously the first two training cycles only, which
+  read the AFW pump's RF-18 burst as rising).
+
+D.5 (the zero-analog rule) is the AFW drain-valve scenario below.
 
 ## Execution scenarios
 

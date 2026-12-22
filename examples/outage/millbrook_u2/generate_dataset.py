@@ -202,15 +202,18 @@ COMPONENTS: List[Dict[str, Any]] = [
 #   ovr  ratio band for planned WOs: "normal" (0.90-1.10), "high" (1.20-1.40,
 #        worsening), or an explicit list of five training ratios.
 #
-# ``case`` names the behavior the component is there to exercise; the tier
-# column is what Eq. 1 / Eq. 2 and RiskTierService give with today's code.
+# ``case`` names the behavior the component is there to exercise; the tiers
+# are what Eq. 1 / Eq. 2 and RiskTierService give.  Eq. 1's frequency term
+# compares the degradation CRs of the earliest two training cycles (RF-17,
+# RF-18) with the most recent two (RF-20, RF-21); RF-19 is the middle cycle.
 # ---------------------------------------------------------------------------
 PROFILES: Dict[str, Dict[str, Any]] = {
     # Strong evidence: emergent work in all 5 training outages, critical path.
     # Eq. 2 = 5/5 x 2.0 = 2.0 -> DATA-SUPPORTED.
     "2RCS-P-001A": dict(case="strong_evidence", deg=[1, 2, 2, 2, 3, 2], obs=[1, 0, 0, 0, 0, 0],
                         emg=["cp", "cp", "cp", "cp", "cp", "cp"], ovr="high"),
-    # Strong evidence in 4 of 5, critical path: 4/5 x 2.0 = 1.6 -> DATA-SUPPORTED.
+    # Strong evidence in 4 of 5, critical path: 4/5 x 2.0 = 1.6 -> DATA-SUPPORTED
+    # (and a rising CR frequency, 2 -> 3).
     "2EGS-G-001A": dict(case="strong_evidence", deg=[1, 1, 0, 1, 2, 1], obs=[0, 0, 1, 0, 0, 0],
                         emg=["cp", "cp", None, "cp", "cp", "cp"], ovr="normal"),
     # Same strength (1.6), but SG tube wear is a predictable progressive
@@ -223,28 +226,34 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     # Moderate evidence: 3 of 5, off the critical path: 3/5 x 1.0 = 0.6.
     "2RCS-S-014A": dict(case="moderate_evidence", deg=[1, 0, 1, 0, 1, 1], obs=[0, 1, 0, 1, 0, 0],
                         emg=["nc", None, "nc", None, "nc", "nc"], ovr="normal"),
-    # D.8 boundary: one emergent outage, critical path, no trend: 1/5 x 2.0 = 0.4.
-    "2FWS-P-001A": dict(case="d8_single_event", deg=[0, 0, 0, 1, 0, 0], obs=[0, 0, 0, 0, 0, 0],
-                        emg=[None, None, None, "cp", None, None], ovr="normal"),
-    # D.8 boundary: one emergent outage, off the critical path: 1/5 x 1.0 = 0.2.
+    # D.8 boundary: one emergent outage, critical path, no trend: 1/5 x 2.0 = 0.4
+    # -> MONITOR (below 0.5, not escalating).
+    "2FWS-P-001A": dict(case="d8_single_event", deg=[0, 0, 1, 0, 0, 0], obs=[0, 0, 0, 0, 0, 0],
+                        emg=[None, None, "cp", None, None, None], ovr="normal"),
+    # D.8 boundary: one emergent outage, off the critical path: 1/5 x 1.0 = 0.2
+    # -> MONITOR.
     "2CCW-P-001A": dict(case="d8_single_event", deg=[0, 0, 1, 0, 0, 0], obs=[0, 0, 0, 0, 0, 0],
                         emg=[None, None, "nc", None, None, None], ovr="normal"),
     # First failure: escalating CR trend, no emergent history (Eq. 2 = 0)
     # -> SME-INFORMED on trend alone.  It does emerge in RF-22.
     "2SIS-V-012A": dict(case="first_failure", deg=[0, 1, 1, 1, 2, 2], obs=[1, 1, 0, 0, 0, 0],
                         emg=[None, None, None, None, None, "cp"], ovr="normal"),
-    # Weak trend only (one obs-only cycle followed by a degradation cycle)
+    # Weak trend only (one obs-only cycle followed by a degradation cycle, in
+    # the middle of the window so the frequency term stays flat)
     # -> trend 0.3, moderate -> WATCH.
-    "2RCS-H-001A": dict(case="weak_trend", deg=[0, 0, 0, 1, 0, 0], obs=[0, 0, 1, 0, 0, 1],
+    "2RCS-H-001A": dict(case="weak_trend", deg=[0, 0, 1, 0, 0, 0], obs=[0, 1, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None], ovr="normal"),
     # D.10: overrun high (about 1.30) but stable, not worsening (the last
-    # ratio is below the first, with margin for half-hour rounding).  Today it adds
-    # 0.3 to the trend (0.3 escalation + 0.3 overrun = 0.6, escalating).
-    "2TBS-B-003A": dict(case="d10_stable_overrun", deg=[0, 0, 1, 1, 1, 0], obs=[0, 1, 0, 0, 0, 1],
+    # ratio is below the first, with margin for half-hour rounding), and a
+    # flat CR frequency (1 -> 1).  The overrun no longer counts: trend 0.3
+    # (escalation only), moderate -> WATCH.  Counting any mean above 1.15
+    # would give 0.6, escalating.
+    "2TBS-B-003A": dict(case="d10_stable_overrun", deg=[1, 0, 1, 0, 1, 0], obs=[0, 1, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None],
                         ovr=[1.34, 1.30, 1.32, 1.29, 1.27]),
-    # D.11: burst of degradation CRs early (RF-18), quiet since.  Today the
-    # slope compares only the first two training cycles, so it reads as rising.
+    # D.11: burst of degradation CRs early (RF-18), quiet since: the frequency
+    # trend is falling (3 -> 0), so only the escalation counts (0.3, WATCH).
+    # Comparing just the first two training cycles read it as rising.
     "2AFW-P-001A": dict(case="d11_early_burst", deg=[0, 3, 1, 0, 0, 0], obs=[1, 0, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None], ovr="normal"),
     # Emergent work with no preceding CRs (truly unplanned): Eq. 2 is

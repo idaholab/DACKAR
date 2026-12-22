@@ -25,21 +25,21 @@ and say why.
 
 Acceptance tests for the Phase 1-D items
 ----------------------------------------
-Components in the dataset exercise specific planned changes (risk platform
-plan, items D.5, D.8, D.10 and D.11).  Each open item has a strict xfail that
-describes the intended behavior; it turns red when the item lands, as a
-reminder to drop the marker and update the pinned values.
+Components in the dataset exercise specific changes (risk platform plan,
+items D.5, D.8, D.10 and D.11), all implemented; ``TestPhase1DAcceptance``
+checks each.
 
 - D.8  (2FWS-P-001A, rs 0.4; 2CCW-P-001A, rs 0.2): one emergent outage and no
-  escalating trend should be listed as MONITOR, not SME-INFORMED.
+  escalating trend is listed as MONITOR (previously SME-INFORMED).
 - D.10 (2TBS-B-003A): a high but stable overrun (about 1.30, not worsening)
-  should not add to the trend score.
+  does not add to the trend score (previously 0.6, escalating).
 - D.11 (2AFW-P-001A): a burst of degradation CRs in RF-18 that has died out
-  should not read as a rising frequency; today the slope compares only the
-  first two training cycles.
-- D.5  (AFW_DRAIN_VALVE): implemented.  Zero analogs on non-critical,
-  non-regulatory work gives MONITOR with no duration estimate presented
-  (previously an automatic DEFER with a 5.2 h estimate).
+  reads as a falling frequency: the recent half of the training cycles is
+  compared with the earliest half (previously only the first two training
+  cycles, which read it as rising).
+- D.5  (AFW_DRAIN_VALVE): zero analogs on non-critical, non-regulatory work
+  gives MONITOR with no duration estimate presented (previously an automatic
+  DEFER with a 5.2 h estimate).
 """
 from __future__ import annotations
 
@@ -103,16 +103,16 @@ def test_every_component_maps_to_rf22_tasks_that_exist():
 # register order.
 REGISTER = [
     ("2RCS-P-001A", "data_supported", "escalating", 0.7, 2.0),
-    ("2EGS-G-001A", "data_supported", "moderate", 0.3, 1.6),
+    ("2EGS-G-001A", "data_supported", "escalating", 0.7, 1.6),
     ("2RCS-E-001A", "sme_informed", "no_signal", 0.0, 1.6),       # SME override
     ("2RHS-P-001A", "sme_informed", "moderate", 0.4, 0.8),
     ("2RCS-S-014A", "sme_informed", "moderate", 0.3, 0.6),
-    ("2FWS-P-001A", "sme_informed", "insufficient_data", 0.0, 0.4),  # D.8
-    ("2CCW-P-001A", "sme_informed", "insufficient_data", 0.0, 0.2),  # D.8
     ("2SIS-V-012A", "sme_informed", "escalating", 0.7, 0.0),      # first failure
-    ("2TBS-B-003A", "sme_informed", "escalating", 0.6, 0.0),      # D.10
-    ("2AFW-P-001A", "sme_informed", "escalating", 0.7, 0.0),      # D.11
+    ("2FWS-P-001A", "monitor", "insufficient_data", 0.0, 0.4),    # D.8
+    ("2CCW-P-001A", "monitor", "insufficient_data", 0.0, 0.2),    # D.8
     ("2RCS-H-001A", "low_confidence_watch", "moderate", 0.3, 0.0),
+    ("2TBS-B-003A", "low_confidence_watch", "moderate", 0.3, 0.0),  # D.10
+    ("2AFW-P-001A", "low_confidence_watch", "moderate", 0.3, 0.0),  # D.11
     ("2EPS-B-001B", None, "insufficient_data", 0.0, 0.0),         # no precursor
     ("2RCS-P-001B", None, "no_signal", 0.0, 0.0),
     ("2RCS-E-001B", None, "no_signal", 0.0, 0.0),
@@ -132,6 +132,10 @@ TIER_REASONS = {
     "2RHS-P-001A": "partial_causal_evidence",
     "2SIS-V-012A": "escalating_trend_no_emergent_precedent",
     "2RCS-H-001A": "weak_trend_signal",
+    "2FWS-P-001A": "weak_causal_evidence",
+    "2CCW-P-001A": "weak_causal_evidence",
+    "2TBS-B-003A": "weak_trend_signal",
+    "2AFW-P-001A": "weak_trend_signal",
 }
 
 
@@ -193,36 +197,37 @@ class TestPlanningRegister:
         assert sorted(gt["false_negatives"]) == ["2AFW-V-033A", "2EPS-B-001B"]
         assert len(gt["true_negatives_confirmed"]) == 10
 
-    def test_current_trend_details_behind_d10_and_d11(self, planning_results):
+    def test_trend_details_behind_d10_and_d11(self, planning_results):
         d = planning_results["stage_d"]
-        # D.11: today's slope = RF-18 minus RF-17 degradation CRs (3 - 0).
-        assert d["2AFW-P-001A"]["freq_slope"] == pytest.approx(3.0)
-        assert d["2AFW-P-001A"]["deg_counts_by_cycle"]["RF-21 prep"] == 0
-        # D.10: high mean overrun, but not worsening.
-        assert d["2TBS-B-003A"]["overrun_mean"] == pytest.approx(1.3022)
+        # D.11: recent half (RF-20, RF-21: 0 + 0) minus earliest half
+        # (RF-17, RF-18: 0 + 3) degradation CRs.
+        assert d["2AFW-P-001A"]["freq_slope"] == pytest.approx(-3.0)
+        assert d["2AFW-P-001A"]["deg_counts_by_cycle"]["RF-18 prep"] == 3
+        # D.10: high mean overrun, but not worsening; flat CR frequency.
+        assert d["2TBS-B-003A"]["overrun_mean"] > 1.15
         assert d["2TBS-B-003A"]["overrun_slope_positive"] is False
+        assert d["2TBS-B-003A"]["freq_slope"] == pytest.approx(0.0)
+        # Generator: rising CR frequency (RF-17/18: 2 -> RF-20/21: 3).
+        assert d["2EGS-G-001A"]["freq_slope"] == pytest.approx(1.0)
 
 
 class TestPhase1DAcceptance:
-    """Strict xfails: the intended behavior once each plan item lands."""
+    """The behavior each Phase 1-D planning item asks for."""
 
-    @pytest.mark.xfail(strict=True, reason="D.8: 0 < rs < 0.5 without an escalating trend "
-                                           "is listed as MONITOR, not SME-INFORMED")
     @pytest.mark.parametrize("cid", ["2FWS-P-001A", "2CCW-P-001A"])
     def test_d8_single_event_is_monitor(self, planning_results, cid):
+        # 0 < rs < 0.5 without an escalating trend: on the register, but as
+        # MONITOR, with no pre-staging action.
         e = _entry(planning_results, cid)
-        assert e["confidence_tier"] not in ("data_supported", "sme_informed")
-        assert "monitor" in str(e["confidence_tier"]).lower()
+        assert e["confidence_tier"] == "monitor"
+        rec = planning_results["stage_g"]["recommendations"][cid]
+        assert rec["category"] == "Monitor"
 
-    @pytest.mark.xfail(strict=True, reason="D.10: overrun adds to the trend only when it is "
-                                           "above 1.15 and worsening")
     def test_d10_stable_overrun_does_not_count(self, planning_results):
         e = _entry(planning_results, "2TBS-B-003A")
         assert e["trend_score"] == pytest.approx(0.3)
         assert e["trend_label"] == "moderate"
 
-    @pytest.mark.xfail(strict=True, reason="D.11: the frequency trend compares the recent "
-                                           "half of the training cycles with the earlier half")
     def test_d11_early_burst_is_not_rising(self, planning_results):
         e = _entry(planning_results, "2AFW-P-001A")
         assert e["trend_label"] != "escalating"
@@ -238,9 +243,9 @@ SCENARIOS = {
         emergence_type="regulatory_driven", regulatory=True,
         criticality="critical", cp_drag=51.0, remaining_float=0.0),
     "SNUBBER_SCOPE": dict(
-        decision="DEFER", analogs=3, p80=9.5, tier="sme_informed",
+        decision="DEFER", analogs=3, p80=11.85, tier="sme_informed",
         emergence_type="scope_expansion", regulatory=False,
-        criticality="non_critical", cp_drag=0.0, remaining_float=166.5),
+        criticality="non_critical", cp_drag=0.0, remaining_float=164.15),
     "AFW_DRAIN_VALVE": dict(
         decision="MONITOR", analogs=0, p80=5.2, tier="low_confidence",
         emergence_type="truly_unplanned", regulatory=False,

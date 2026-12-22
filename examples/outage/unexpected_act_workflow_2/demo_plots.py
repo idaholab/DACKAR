@@ -37,6 +37,7 @@ import numpy as np
 PALETTE: dict[str, str] = {
     "data_supported":        "#264653",
     "sme_informed":          "#2A9D8F",
+    "monitor":               "#A8C5DA",
     "low_confidence_watch":  "#E9C46A",
     "not_flagged":           "#CBD5E1",
     "escalating":            "#D7263D",
@@ -56,18 +57,21 @@ PALETTE: dict[str, str] = {
 _TIER_DISPLAY = {
     "data_supported":        "DATA-SUPPORTED",
     "sme_informed":          "SME-INFORMED",
+    "monitor":               "MONITOR",
     "low_confidence_watch":  "WATCH",
     None:                    "—",
 }
 _TIER_BG = {
     "data_supported":        PALETTE["data_supported"],
     "sme_informed":          PALETTE["sme_informed"],
+    "monitor":               PALETTE["monitor"],
     "low_confidence_watch":  PALETTE["low_confidence_watch"],
     None:                    "#F8FAFC",
 }
 _TIER_FG = {
     "data_supported":        "white",
     "sme_informed":          "white",
+    "monitor":               "#1E293B",
     "low_confidence_watch":  "#1E293B",
     None:                    "#1E293B",
 }
@@ -76,6 +80,7 @@ _TIER_FG = {
 _TIER_ACTIONS: dict[str | None, str] = {
     "data_supported":        "Pre-order parts; allocate contingency crew",
     "sme_informed":          "Stage spare; SME walkdown on day 1",
+    "monitor":               "Monitor; no pre-staging (single prior event)",
     "low_confidence_watch":  "Monitor; inspector attention required",
     None:                    "No action required",
 }

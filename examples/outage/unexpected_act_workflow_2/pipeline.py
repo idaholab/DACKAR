@@ -987,6 +987,7 @@ def run_pipeline(
     _tier_labels = {
         "data_supported":       "DATA-SUPPORTED",
         "sme_informed":         "SME-INFORMED  ",
+        "monitor":              "MONITOR       ",
         "low_confidence_watch": "WATCH         ",
         None:                   "\u2014             ",
     }
