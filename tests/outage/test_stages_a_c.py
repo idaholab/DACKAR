@@ -55,7 +55,7 @@ def _scorer(epsilon_hours: float = 0.5) -> TemporalChainScorer:
 
 class TestClassifyEmergenceType:
     """4-rule priority chain: regulatory_driven > scope_expansion >
-    schedule_optimization > truly_unplanned."""
+    schedule_optimization > discovery."""
 
     def test_explicit_emergence_type_wins(self):
         """When intake record sets emergence_type it is returned at 1.0 confidence."""
@@ -130,22 +130,22 @@ class TestClassifyEmergenceType:
         # Degradation keyword overrides schedule optimization rule
         assert et != "schedule_optimization"
 
-    def test_rule4_truly_unplanned_with_degradation(self):
-        """Degradation keyword → truly_unplanned."""
+    def test_rule4_discovery_with_degradation(self):
+        """Degradation keyword → discovery."""
         proc = _proc()
         et, conf, _ = proc._classify_emergence_type(
             {}, [], "unexpected vibration detected on EDG cooling fan"
         )
-        assert et == "truly_unplanned"
+        assert et == "discovery"
         assert conf >= 0.75
 
     def test_rule4_default_when_no_signal(self):
-        """No keywords → truly_unplanned with low confidence."""
+        """No keywords → discovery with low confidence."""
         proc = _proc()
         et, conf, _ = proc._classify_emergence_type(
             {}, [], "perform work on component"
         )
-        assert et == "truly_unplanned"
+        assert et == "discovery"
         assert conf < 0.60
 
 
@@ -1577,7 +1577,7 @@ class TestAdversarialInputStageA:
     def test_adv01_long_description_emergence_type_present(self):
         """emergence_type must be a recognised value for any description length."""
         _VALID_TYPES = {
-            "truly_unplanned", "scope_expansion", "regulatory_driven",
+            "discovery", "scope_expansion", "regulatory_driven",
             "degradation_escalation", "schedule_optimization",
         }
         result = _proc().process(
@@ -1640,7 +1640,7 @@ class TestAdversarialInputStageA:
     def test_adv03_non_ascii_emergence_type_present(self):
         """A valid emergence_type must be produced even with non-ASCII input."""
         _VALID_TYPES = {
-            "truly_unplanned", "scope_expansion", "regulatory_driven",
+            "discovery", "scope_expansion", "regulatory_driven",
             "degradation_escalation", "schedule_optimization",
         }
         result = _proc().process(

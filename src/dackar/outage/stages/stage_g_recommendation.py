@@ -271,6 +271,7 @@ class RecommendationSynthesizer:
                            any fail-closed condition: analyst review, with the
                            fallback estimate shown as reference only.
             DEFER        — primary option type is defer_to_post_outage
+                           (or defer_within_outage, after the fail-closed gate)
             ESCALATE     — FAIL-CLOSED GATE (outage.policy.is_fail_closed): any
                            non-defer/non-escalate option escalates when an LCO
                            clock is expired/critical/urgent/unknown, a regulatory
@@ -335,6 +336,12 @@ class RecommendationSynthesizer:
                 option_type,
             )
             return _ESCALATE
+
+        # Deferral within the outage still schedules the work in this outage,
+        # so it sits after the fail-closed gate (Stage F never recommends it
+        # under fail-closed).
+        if option_type == "defer_within_outage":
+            return _DEFER
 
         if option_type in _PROCEED_OPTION_TYPES:
             return _PROCEED
@@ -513,6 +520,14 @@ class RecommendationSynthesizer:
                     if _has_estimate(dist)
                     else " No duration estimate is available."
                 )
+        elif decision_status == _DEFER and (
+            (primary_option or {}).get("option_type") == "defer_within_outage"
+        ):
+            conclusion = (
+                "Defer within the outage — schedule the work later in this outage, "
+                "within the float left on its path, so the critical path is not "
+                "extended; the work is still completed before restart."
+            )
         elif decision_status == _DEFER:
             conclusion = (
                 "Defer to post-outage — no regulatory constraint prevents deferral "

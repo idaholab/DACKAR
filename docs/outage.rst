@@ -72,7 +72,12 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
   activities.
 - **E. Schedule** (``stage_e_schedule``) — schedule-network / critical-path and
   Monte-Carlo schedule analysis.
-- **F. Options** (``stage_f_options``) — generate candidate response options.
+- **F. Options** (``stage_f_options``) — generate candidate response options:
+  insert now, defer within the outage, defer to post-outage, contingency buffer,
+  parallel execution, scope reduction and escalate.  Deferral within the outage
+  moves the work into the float left on its path; it is ruled out when no float
+  is left or an LCO clock is running, and blocked by a hold point or when the
+  insertion displaces a task with a regulatory constraint.
 - **G. Recommendation** (``stage_g_recommendation``) — rank options and produce
   the recommendation.
 

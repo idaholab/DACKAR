@@ -248,7 +248,7 @@ SCENARIOS = {
         criticality="non_critical", cp_drag=0.0, remaining_float=164.15),
     "AFW_DRAIN_VALVE": dict(
         decision="MONITOR", analogs=0, p80=5.2, tier="low_confidence",
-        emergence_type="truly_unplanned", regulatory=False,
+        emergence_type="discovery", regulatory=False,
         criticality="non_critical", cp_drag=0.0, remaining_float=206.8),
 }
 
