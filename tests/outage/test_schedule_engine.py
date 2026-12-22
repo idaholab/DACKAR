@@ -33,6 +33,7 @@ from dackar.outage.stages.stage_d_analogs import HistoricalAnalogRetriever
 from dackar.outage.stages.stage_e_schedule import (
     ScheduleImpactAssessor,
     ScheduleImpactConfig,
+    _ScheduleNetwork,
 )
 
 SCHEMAS = Path(__file__).resolve().parents[2] / "src" / "dackar" / "outage" / "schemas"
@@ -481,6 +482,57 @@ class TestStageEWithEngine:
             "confidence_tier": "low_confidence", "distribution_type": "unknown"}})
         assert engine.requests == []
         assert result["cp_impact"]["cp_impact_unavailable_reason"] == "duration_distribution_unknown"
+
+
+class _EndPert(_Pert):
+    """CPM stub: T01 -> END; a job inserted before END keeps 50 h of its own float."""
+
+    def __init__(self, job_slack=50.0):
+        super().__init__()
+        self.end = _Act("END")
+        self.task_to_activity["END"] = self.end
+        self.infoDict[self.end] = {"es": 200.0, "ef": 200.0, "ls": 200.0, "lf": 200.0,
+                                   "slack": 0.0}
+        self.forwardDict[self.t01] = [self.end]
+        self.forwardDict[self.end] = []
+        self.job_slack = job_slack
+
+    def insert_task(self, task_dict, after_task_id=None, before_task_id=None):
+        if self.job_slack is None:  # the job never appears in the network
+            return
+        super().insert_task(task_dict, after_task_id, before_task_id)
+        self.infoDict[self.task_to_activity[task_dict["task_id"]]]["slack"] = self.job_slack
+
+
+class TestFloatAnalysisUsesTheJobsOwnFloat:
+    """Remaining float is the inserted job's slack, not its successor's.
+
+    The END milestone always has zero slack, so reading the successor made every
+    insertion before END look critical.
+    """
+
+    @staticmethod
+    def _float(pert, **cfg):
+        stage = ScheduleImpactAssessor(config=ScheduleImpactConfig(baseline_schedule_version="",
+                                                                   **cfg))
+        net = _ScheduleNetwork(pert=pert, baseline_cp_hours=200.0)
+        ip = {"emergent_task_id": "EA::JOB", "after_task_id": "T01", "before_task_id": "END"}
+        return stage._compute_float_analysis(net, ip, 6.0)
+
+    def test_job_with_float_before_end_is_not_critical(self):
+        fa = self._float(_EndPert(job_slack=50.0), near_critical_float_threshold_hours=8.0)
+        assert fa["remaining_float_after"] == pytest.approx(50.0)
+        assert fa["criticality_label"] == "non_critical"
+        assert fa["is_critical_path_impact"] is False
+
+    def test_job_without_float_is_critical(self):
+        fa = self._float(_EndPert(job_slack=0.0))
+        assert fa["criticality_label"] == "critical" and fa["is_critical_path_impact"] is True
+
+    def test_missing_job_falls_back_to_the_successor(self):
+        fa = self._float(_EndPert(job_slack=None))
+        assert fa["remaining_float_after"] == pytest.approx(0.0)
+        assert fa["criticality_label"] == "critical"
 
 
 class TestStageEWithoutEngine:

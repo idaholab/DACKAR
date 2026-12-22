@@ -854,7 +854,9 @@ class ScheduleImpactAssessor:
             1. Read available_float_before from after_task's slack.
             2. Build a modified Pert with the emergent activity inserted.
             3. Recompute CPM via generateInfo().
-            4. Read remaining_float_after from before_task's new slack.
+            4. Read remaining_float_after from the emergent activity's own
+               slack in the modified network (the successor's slack only if
+               the activity is missing).
             5. Assign criticality_label.
 
         If duration_hours is None or zero, returns a non_critical placeholder.
@@ -886,22 +888,24 @@ class ScheduleImpactAssessor:
             pert, emergent_task_id, duration_hours, after_task_id, before_task_id
         )
 
-        # Float at the before-task after insertion
-        before_act_mod = modified_pert.task_to_activity.get(before_task_id) if before_task_id else None
+        # Remaining float = the inserted job's OWN slack in the modified network:
+        # the float left on the path through the job.  The successor's slack is
+        # not used: it reflects every path into the successor, and when the
+        # successor is the END milestone it is always zero, so every insertion
+        # would read as critical.  Falls back to the successor's slack only if
+        # the job is missing from the modified network.
+        emergent_act_mod = modified_pert.task_to_activity.get(emergent_task_id)
         remaining_float_after: Optional[float] = (
-            modified_pert.infoDict[before_act_mod].get("slack")
-            if before_act_mod and before_act_mod in modified_pert.infoDict
+            modified_pert.infoDict[emergent_act_mod].get("slack")
+            if emergent_act_mod and emergent_act_mod in modified_pert.infoDict
             else None
         )
-
-        # I7: when there is no successor (insertion after a sink), fall back to
-        # the emergent task's OWN slack in the modified network.  Otherwise a
-        # zero-slack sink insertion is misreported as non_critical even though it
-        # extends the project (cp_drag > 0).
         if remaining_float_after is None:
-            emergent_act_mod = modified_pert.task_to_activity.get(emergent_task_id)
-            if emergent_act_mod and emergent_act_mod in modified_pert.infoDict:
-                remaining_float_after = modified_pert.infoDict[emergent_act_mod].get("slack")
+            before_act_mod = (
+                modified_pert.task_to_activity.get(before_task_id) if before_task_id else None
+            )
+            if before_act_mod and before_act_mod in modified_pert.infoDict:
+                remaining_float_after = modified_pert.infoDict[before_act_mod].get("slack")
 
         is_cp_impact = (
             remaining_float_after is not None
