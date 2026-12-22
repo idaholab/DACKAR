@@ -97,6 +97,10 @@
           "enum": ["data_supported", "sme_informed", "low_confidence"],
           "description": "data_supported: based on ≥5 historical analogs with good similarity. sme_informed: based on fewer analogs or SME-adjusted estimate. low_confidence: fallback population or no analog data available."
         },
+        "sampling_distribution": {
+          "type": ["object", "null"],
+          "description": "Duration distribution sampled for the emergent job (Stage D's sampling_distribution, or one rebuilt from its percentiles), in the scheduler's JSON form."
+        },
         "sample_size": {
           "type": ["integer", "null"],
           "minimum": 0,
@@ -138,6 +142,11 @@
           "type": "string",
           "enum": ["critical", "near_critical", "non_critical", "unknown"],
           "description": "critical: activity is on or will force the critical path. near_critical: less than 8 hours of float remaining after insertion. non_critical: sufficient float available. unknown: schedule unavailable (degraded stub)."
+        },
+        "criticality_basis": {
+          "type": "string",
+          "enum": ["cpm_float", "resource_constrained"],
+          "description": "cpm_float: label from critical-path float. resource_constrained: raised by a schedule engine because the resource-constrained finish moves (P50 → critical, only P90 → near_critical)."
         }
       }
     },
@@ -168,7 +177,33 @@
         },
         "cp_impact_unavailable_reason": {
           "type": ["string", "null"],
-          "description": "Why CP impact is unavailable, e.g. 'duration_distribution_unknown'."
+          "description": "Why CP impact is unavailable, e.g. 'duration_distribution_unknown' or 'resource_constrained_samples_incomplete'."
+        },
+        "method": {
+          "type": "string",
+          "enum": ["resource_constrained_monte_carlo", "cpm_monte_carlo", "cpm_3scenario"],
+          "description": "How cp_impact was computed: an injected schedule engine (resource-constrained), or Stage E's unconstrained CPM Monte Carlo / 3-scenario proxy."
+        },
+        "cpm_baseline_cp_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Unconstrained critical-path length of the plan; reported when baseline_cp_hours is the resource-constrained finish."
+        },
+        "planned_new_cp_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Resource-constrained finish with the job at its planned (single-value) duration."
+        },
+        "n_incomplete_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Resource-constrained samples that could not finish every activity (counted as not finished)."
+        },
+        "probability_of_meeting_baseline": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Fraction of samples finishing by the resource-constrained baseline finish."
         },
         "cp_sensitivity_score": {
           "type": ["number", "null"],

@@ -14,6 +14,18 @@ Responsibilities:
 
 Output schema: outage/schemas/schedule_impact_assessment.json
 
+Resource-constrained impact (optional):
+    When a ``schedule_engine`` is injected (see
+    :mod:`dackar.outage.schedule_engine`), the CP impact comes from the
+    engine: the emergent job is inserted into the plan and the
+    resource-constrained schedule is run through a Monte Carlo of the job's
+    duration, using Stage D's ``sampling_distribution`` unchanged.  Float,
+    displaced tasks and resource conflicts stay critical-path based, and the
+    criticality label is raised when the resource-constrained finish moves.
+    Without an engine (or if it fails) the unconstrained CPM Monte Carlo
+    below is used, and the assessment says which one ran
+    (``cp_impact.method``).
+
 Reuse targets:
     LOGOS.src.CPM.pert.Pert                     → schedule network, CPM engine
     LOGOS.src.CPM.activity.Activity             → task nodes
@@ -45,6 +57,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+
+from dackar.outage import schedule_engine as _engine
 
 LOGGER = logging.getLogger(__name__)
 
@@ -134,6 +148,18 @@ class ScheduleImpactConfig:
     monte_carlo_runs: int = 1000
     """Number of Monte Carlo simulation samples."""
 
+    use_schedule_engine: bool = True
+    """Use the injected ``schedule_engine`` (resource-constrained impact) when
+    one is given.  False forces the unconstrained CPM Monte Carlo."""
+
+    duration_sampling: str = "stage_d"
+    """How the CPM Monte Carlo samples the job's duration.  ``"stage_d"``
+    (default) draws from Stage D's ``sampling_distribution`` when present
+    (the same distribution an engine gets) and otherwise fits a lognormal as
+    before; ``"lognormal_fit"`` always fits a lognormal from Stage D's
+    mean/std or percentiles (earlier behaviour, kept to reproduce published
+    results)."""
+
     random_seed: Optional[int] = None
     """Seed for the Monte Carlo RNG. When None, a seed is derived from the
     run_id so repeated assess() calls on the same run are reproducible (audit
@@ -220,6 +246,9 @@ class ScheduleImpactAssessor:
                      stage via ``_run_monte_carlo()`` using the LOGOS
                      ``set_durations()`` + ``generateInfo()`` pattern.
                      Reserved for future external injection.
+        schedule_engine: Optional :class:`~dackar.outage.schedule_engine.ScheduleImpactEngine`
+                     (for example LOGOS ``CPM.dackar_adapter.LogosScheduleAdapter``).
+                     When given, CP impact is resource-constrained.
         cp_analyzer: Unused — CP metrics are computed directly from the
                      ``_SimResult`` distributions.  Reserved for future
                      external injection.
@@ -233,10 +262,17 @@ class ScheduleImpactAssessor:
         schedule_graph_builder=None,
         monte_carlo=None,
         cp_analyzer=None,
+        schedule_engine=None,
     ) -> None:
         self.config = config or ScheduleImpactConfig()
+        if self.config.duration_sampling not in ("stage_d", "lognormal_fit"):
+            raise ValueError(
+                "ScheduleImpactConfig.duration_sampling must be 'stage_d' or "
+                f"'lognormal_fit', got {self.config.duration_sampling!r}"
+            )
         self.schedule_loader = schedule_loader
         self.schedule_graph_builder = schedule_graph_builder
+        self.schedule_engine = schedule_engine
         # monte_carlo and cp_analyzer reserved for future external injection
         self.monte_carlo = monte_carlo
         self.cp_analyzer = cp_analyzer
@@ -347,7 +383,39 @@ class ScheduleImpactAssessor:
             duration_dist.get("p50_hours") is None or dist_type == "unknown"
         )
         mc_seed = self._resolve_seed(run_id)
-        if duration_unknown:
+        engine_response: Optional[JsonDict] = None
+        engine_note: Optional[str] = None
+        if (
+            not duration_unknown
+            and self.schedule_engine is not None
+            and self.config.use_schedule_engine
+        ):
+            try:
+                engine_response = self.schedule_engine.assess_insertion(
+                    self._build_engine_request(
+                        emergent_activity, insertion_point, duration_dist,
+                        duration_for_float, lead_hours, mc_seed,
+                    )
+                )
+                _engine.validate_response(engine_response)
+            except Exception as exc:  # noqa: BLE001 — fall back, but say so
+                LOGGER.warning(
+                    "Stage E (run=%s): schedule engine failed (%s); using the "
+                    "unconstrained CPM Monte Carlo instead.", run_id, exc,
+                )
+                engine_note = (
+                    f"Resource-constrained schedule engine failed ({exc}); "
+                    "cp_impact is from the unconstrained CPM Monte Carlo."
+                )
+                engine_response = None
+        if engine_response is not None:
+            cp_metrics = self._cp_metrics_from_engine(
+                engine_response, schedule_network.baseline_cp_hours
+            )
+            float_analysis = self._apply_resource_constrained_criticality(
+                float_analysis, cp_metrics
+            )
+        elif duration_unknown:
             LOGGER.warning(
                 "Stage E (run=%s): duration distribution unknown (type=%s, p50=None); "
                 "skipping Monte Carlo and reporting null cp_impact.",
@@ -364,6 +432,10 @@ class ScheduleImpactAssessor:
                 "cp_impact_unavailable_reason": "duration_distribution_unknown",
             }
         else:
+            mc_method = (
+                "cpm_monte_carlo" if self.config.monte_carlo_runs >= 10
+                else "cpm_3scenario"
+            )
             sim_result = self._run_monte_carlo(
                 schedule_network, insertion_point, duration_dist,
                 permit_lead_hours=lead_hours,
@@ -376,6 +448,8 @@ class ScheduleImpactAssessor:
                 locked_baseline_start=schedule_network.locked_baseline_start,
                 working_start=schedule_network.working_start,
             )
+            cp_metrics["method"] = mc_method
+        float_analysis.setdefault("criticality_basis", "cpm_float")
         displaced = self._identify_displaced_tasks(
             schedule_network, insertion_point, duration_for_float
         )
@@ -404,6 +478,7 @@ class ScheduleImpactAssessor:
                 "distribution_type": duration_dist.get("distribution_type"),
                 "confidence_tier": duration_dist.get("confidence_tier"),
                 "sample_size": duration_dist.get("sample_size"),
+                "sampling_distribution": _engine.sampling_distribution_for(duration_dist),
             },
             "float_analysis": float_analysis,
             "cp_impact": cp_metrics,
@@ -413,7 +488,9 @@ class ScheduleImpactAssessor:
             "permit_lead_time": permit_lead_time,
             "confidence": confidence,
             "notes": (
-                [
+                self._engine_notes(engine_response, cp_metrics)
+                if engine_response is not None
+                else [
                     "cp_impact unavailable: the duration distribution was unknown, "
                     "so the Monte Carlo was skipped (no duration estimate to sample)."
                 ]
@@ -430,15 +507,149 @@ class ScheduleImpactAssessor:
                     "proxy (p50/p80/p90 duration scenarios). "
                     "Set monte_carlo_runs ≥ 10 for probabilistic estimates."
                 ]
-            ),
+            ) + ([engine_note] if engine_note else []),
             "provenance": {
                 "generated_by": self.__class__.__name__,
                 "run_id": run_id,
                 "schedule_graph_version": None,
                 "monte_carlo_runs": self.config.monte_carlo_runs,
                 "random_seed": mc_seed,
+                "schedule_engine": (
+                    engine_response.get("engine") if engine_response is not None else None
+                ),
             },
         }
+
+    # ── Schedule engine (resource-constrained impact) ─────────────────────────
+
+    def _build_engine_request(
+        self,
+        emergent_activity: JsonDict,
+        insertion_point: JsonDict,
+        duration_dist: JsonDict,
+        planned_duration_hours: Optional[float],
+        lead_hours: float,
+        seed: int,
+    ) -> JsonDict:
+        """Request for :meth:`ScheduleImpactEngine.assess_insertion`."""
+        planned = planned_duration_hours
+        if planned is None:
+            planned = duration_dist.get("p50_hours")
+        return {
+            "outage_id": emergent_activity["outage_id"],
+            "schedule_version": self.config.schedule_version_preference,
+            "emergent_task": {
+                "task_id": insertion_point.get("emergent_task_id")
+                or f"EA::{emergent_activity['activity_id']}",
+                "description": emergent_activity.get("raw_description"),
+                "planned_duration_hours": float(planned),
+                "duration_distribution": _engine.sampling_distribution_for(duration_dist),
+                "required_resources": _engine.required_resources(emergent_activity),
+                "location_id": emergent_activity.get("location_id"),
+            },
+            "insertion": {
+                "after_task_id": insertion_point.get("after_task_id"),
+                "before_task_id": insertion_point.get("before_task_id"),
+                "lead_hours": float(lead_hours or 0.0),
+            },
+            "n_samples": max(int(self.config.monte_carlo_runs), 1),
+            "seed": int(seed),
+        }
+
+    @staticmethod
+    def _cp_metrics_from_engine(response: JsonDict, cpm_baseline_cp_hours: float) -> JsonDict:
+        """Map an engine response onto the ``cp_impact`` block.
+
+        ``baseline_cp_hours`` becomes the resource-constrained finish of the
+        plan without the job, so ``cp_drag_hours`` compares like with like;
+        the unconstrained length is kept as ``cpm_baseline_cp_hours``.  When
+        incomplete samples reach the P50 the impact is reported unavailable
+        (Stage G fails closed on it).  Locked-baseline variance is not
+        reported here: it would compare a resource-constrained finish with an
+        unconstrained baseline.
+        """
+        base = float(response["baseline_finish_hours"])
+        finish = response["finish_hours"]
+        p50, p80, p90 = finish.get("p50"), finish.get("p80"), finish.get("p90")
+
+        def _r(x):
+            return None if x is None else round(float(x), 2)
+
+        metrics: JsonDict = {
+            "baseline_cp_hours": round(base, 2),
+            "cpm_baseline_cp_hours": round(float(cpm_baseline_cp_hours), 2),
+            "method": response.get("method") or "resource_constrained_monte_carlo",
+            "planned_new_cp_hours": _r(response.get("planned_finish_hours")),
+            "n_incomplete_samples": int(response.get("n_incomplete") or 0),
+            "probability_of_meeting_baseline": (
+                None if response.get("probability_of_meeting_baseline") is None
+                else round(float(response["probability_of_meeting_baseline"]), 4)
+            ),
+            "p80_cp_hours": _r(p80),
+            "p90_cp_hours": _r(p90),
+        }
+        if p50 is None:
+            metrics.update(
+                estimated_new_cp_hours=None, cp_drag_hours=None,
+                cp_sensitivity_score=None, cp_impact_unavailable=True,
+                cp_impact_unavailable_reason="resource_constrained_samples_incomplete",
+            )
+        else:
+            metrics.update(
+                estimated_new_cp_hours=_r(p50),
+                cp_drag_hours=round(max(0.0, float(p50) - base), 2),
+                cp_sensitivity_score=round(float(response["emergent_criticality"]), 4),
+            )
+        return metrics
+
+    def _apply_resource_constrained_criticality(
+        self, float_analysis: JsonDict, cp_metrics: JsonDict
+    ) -> JsonDict:
+        """Raise the CPM criticality label when the resource-constrained finish moves.
+
+        Float is a critical-path notion and can say "non-critical" for a job
+        whose crews or equipment push the resource-constrained finish out.
+        The label is raised (never lowered): ``critical`` when the P50 finish
+        moves, ``near_critical`` when only the P90 does.
+        """
+        fa = dict(float_analysis)
+        base = cp_metrics.get("baseline_cp_hours")
+        drag = cp_metrics.get("cp_drag_hours")
+        p90 = cp_metrics.get("p90_cp_hours")
+        order = {"non_critical": 0, "near_critical": 1, "critical": 2}
+        current = fa.get("criticality_label", "non_critical")
+        target = current
+        if drag is not None and drag > _FLOAT_EPSILON:
+            target = "critical"
+        elif base is not None and p90 is not None and p90 - base > _FLOAT_EPSILON:
+            target = "near_critical"
+        if order.get(target, 0) > order.get(current, 0):
+            fa["criticality_label"] = target
+            fa["criticality_basis"] = "resource_constrained"
+            if target == "critical":
+                fa["is_critical_path_impact"] = True
+        else:
+            fa["criticality_basis"] = "cpm_float"
+        return fa
+
+    @staticmethod
+    def _engine_notes(response: JsonDict, cp_metrics: JsonDict) -> List[str]:
+        notes = [
+            "cp_impact from the resource-constrained schedule engine "
+            f"({response.get('engine')}): {response.get('n_samples')} samples of the "
+            "emergent job's duration through the plan's crews, equipment and "
+            "constraints; baseline_cp_hours is the resource-constrained finish "
+            "without the job (unconstrained: "
+            f"{cp_metrics.get('cpm_baseline_cp_hours')} h). Float, displaced tasks "
+            "and resource conflicts are critical-path based."
+        ]
+        if cp_metrics.get("cp_impact_unavailable"):
+            notes.append(
+                "cp_impact unavailable: incomplete resource-constrained samples "
+                "reach the P50, so no finish could be estimated."
+            )
+        notes.extend(str(n) for n in response.get("notes") or [])
+        return notes
 
     # ── Private step methods ──────────────────────────────────────────────────
 
@@ -923,6 +1134,17 @@ class ScheduleImpactAssessor:
         overhead is always included in the effective task duration fed to the
         CPM engine.  Samples below ``_MIN_DURATION_HOURS`` are clamped.
         """
+        rng = np.random.default_rng(seed)
+        sd = duration_dist.get("sampling_distribution")
+        if sd and self.config.duration_sampling == "stage_d":
+            # Same distribution an injected engine would get (no lognormal refit).
+            draw = _engine.make_sampler(sd, rng)
+
+            def _sample_sd() -> float:
+                return max(draw() + permit_lead_hours, _MIN_DURATION_HOURS)
+
+            return _sample_sd
+
         p50 = max(
             duration_dist.get("p50_hours") or _MIN_DURATION_HOURS,
             _MIN_DURATION_HOURS,
@@ -947,9 +1169,8 @@ class ScheduleImpactAssessor:
             sigma = 0.10
 
         sigma = max(sigma, 0.01)  # safety floor against degenerate inputs
-        # Seed the RNG so audit replay and regression tests are reproducible
-        # (I6).  seed is derived from run_id by the caller when not configured.
-        rng = np.random.default_rng(seed)
+        # rng is seeded above so audit replay and regression tests are
+        # reproducible (I6); seed is derived from run_id when not configured.
 
         def _sample() -> float:
             raw = rng.lognormal(mean=mu, sigma=sigma)

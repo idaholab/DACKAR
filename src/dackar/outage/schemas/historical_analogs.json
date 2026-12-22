@@ -229,6 +229,27 @@
           "type": "string",
           "enum": ["fallback_policy", "planned_duration", "none"],
           "description": "Source of a reference-only estimate."
+        },
+        "sampling_distribution": {
+          "type": "object",
+          "description": "Duration distribution for Stage E's Monte Carlo and an injected schedule engine, in the scheduler's JSON form (dackar.outage.schedule_engine). empirical (>= empirical_min_samples analogs), three_point P10/P50/P90 (>= three_point_min_samples), otherwise rebuilt from the reported percentiles (lognormal through P50/P80, or a point).",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "enum": ["empirical", "three_point", "lognormal"] },
+            "values": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "weights": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "low": { "type": "number", "minimum": 0 },
+            "mid": { "type": "number", "minimum": 0 },
+            "high": { "type": "number", "minimum": 0 },
+            "probabilities": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
+            "median": { "type": "number", "exclusiveMinimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p50": { "type": "number", "exclusiveMinimum": 0 },
+            "p80": { "type": "number", "exclusiveMinimum": 0 },
+            "source": { "type": "string" },
+            "n_observations": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": false
         }
       }
     },
