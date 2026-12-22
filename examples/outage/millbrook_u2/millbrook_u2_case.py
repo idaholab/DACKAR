@@ -31,16 +31,23 @@ baseline; the resource-constrained Monte Carlo through the LOGOS adapter
 Scenarios (RF-22, all synthetic):
 
 - ``RCP1_SEAL_LEAK``: RCP-1 seal leakage found at the RCS leak check before
-  restart (T11, Tech Spec 3.4.6), on the critical path.
-- ``SNUBBER_SCOPE``: snubber functional-test failure expands the test scope,
-  off the critical path.
+  restart (after T11, Tech Spec 3.4.13), on the critical path.
+- ``SNUBBER_SCOPE``: snubber functional-test failure expands the test scope
+  (after T28), off the critical path.
 - ``AFW_DRAIN_VALVE``: packing leak on an AFW drain valve that is not in the
-  component list: no history and no analogs.
+  component list (after T56): no history and no analogs.
+
+Each scenario is the RF-22 ground-truth record for its component: the
+detection time and the insertion activity (``logos_anchor_task``) come from
+the dataset, so the planning holdout and the execution scenarios describe the
+same events.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import logging
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -129,10 +136,9 @@ SCENARIO_SPECS: Dict[str, JsonDict] = {
     "RCP1_SEAL_LEAK": dict(
         component_id="2RCS-P-001A",
         system_id="RCS",
-        insertion_task="T11",
         raw_description=(
             "RCP-1 (2RCS-P-001A) mechanical seal leaking approximately 2 GPM. "
-            "TS 3.4.6 entry required. "
+            "TS 3.4.13 entry required. "
             "Hold point placed on the seal work order pending operability determination. "
             "Seal replacement estimated 48 hours. "
             "Identified during the RCS leak check before restart."
@@ -143,7 +149,6 @@ SCENARIO_SPECS: Dict[str, JsonDict] = {
     "SNUBBER_SCOPE": dict(
         component_id="2RCS-S-014A",
         system_id="RCS",
-        insertion_task="T28",
         raw_description=(
             "While performing scheduled snubber inspection on RCS loop piping snubber group 14 "
             "(2RCS-S-014A), technician identified two additional snubbers requiring "
@@ -157,7 +162,6 @@ SCENARIO_SPECS: Dict[str, JsonDict] = {
     "AFW_DRAIN_VALVE": dict(
         component_id="2AFW-V-033A",
         system_id="AFW",
-        insertion_task="T36",
         raw_description=(
             "Packing leak noted on the AFW pump A discharge drain valve 2AFW-V-033A "
             "during walkdown. Repack valve. No prior work history on this valve. "
@@ -190,15 +194,17 @@ def _kg_driver(component_id: str, system_id: str) -> _StubKGDriver:
         }
         for cr in d["condition_reports"] if cr["component_id"] == component_id
     ]
+    finished = {a["linked_wo_id"]: a["actual_end"] for a in d["activities"]
+                if a.get("linked_wo_id") and a.get("actual_end")}
     pm_events, cm_events = [], []
     for wo in d["work_orders"]:
-        if wo["component_id"] != component_id or not wo["completed_flag"]:
+        if wo["component_id"] != component_id or wo["wo_id"] not in finished:
             continue
         event = {
             "id": wo["wo_id"],
             "description": wo["description_raw"],
             "work_type": "PM" if wo["wo_type"] == "preventive" else "CM",
-            "completion_date": f"{wo['created_date']}T12:00:00",
+            "completion_date": finished[wo["wo_id"]].replace(" ", "T") + ":00",
             "source_system": "maximo",
             "outage_id": wo["outage_cycle"],
         }
@@ -344,6 +350,32 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
     }
 
 
+_STAGE_D_LOGGER = "dackar.outage.stages.stage_d_analogs"
+_PLACEHOLDER_SCORE_MESSAGE = "similarity_engine not injected"
+
+
+class _DropPlaceholderScoreWarning(logging.Filter):
+    """Drop only Stage D's 'no similarity engine' warning.
+
+    The analogs here are chosen by an explicit rule (``analog_pool``), so the
+    placeholder score is intended; every other Stage D message still shows.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return _PLACEHOLDER_SCORE_MESSAGE not in record.getMessage()
+
+
+@contextlib.contextmanager
+def _without_placeholder_score_warning():
+    logger = logging.getLogger(_STAGE_D_LOGGER)
+    flt = _DropPlaceholderScoreWarning()
+    logger.addFilter(flt)
+    try:
+        yield
+    finally:
+        logger.removeFilter(flt)
+
+
 def run_scenario(name: str, run_id: Optional[str] = None) -> JsonDict:
     """Run Stages A-G for one RF-22 scenario; returns one artifact per stage."""
     spec = SCENARIO_SPECS[name]
@@ -356,10 +388,12 @@ def run_scenario(name: str, run_id: Optional[str] = None) -> JsonDict:
         kg_driver=_kg_driver(spec["component_id"], spec["system_id"])
     ).build(activity, intake, run_ctx)
     temporal = TemporalChainScorer().score(activity, timeline, run_ctx)
-    analogs = HistoricalAnalogRetriever(
-        retrieval_index=_StubRetrievalIndex(analog_pool(spec["component_id"]))
-    ).retrieve(activity, intake, run_ctx)
-    schedule = schedule_impact(activity, analogs, spec["insertion_task"], run_id)
+    with _without_placeholder_score_warning():
+        analogs = HistoricalAnalogRetriever(
+            retrieval_index=_StubRetrievalIndex(analog_pool(spec["component_id"]))
+        ).retrieve(activity, intake, run_ctx)
+    anchor = _ground_truth(spec["component_id"])["logos_anchor_task"]
+    schedule = schedule_impact(activity, analogs, anchor, run_id)
     options = InsertionOptionGenerator().generate(
         activity, intake, temporal, schedule, analogs, run_ctx)
     recommendation = RecommendationSynthesizer().synthesize(

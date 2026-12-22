@@ -198,7 +198,7 @@ class TestPlanningRegister:
         assert d["2AFW-P-001A"]["freq_slope"] == pytest.approx(3.0)
         assert d["2AFW-P-001A"]["deg_counts_by_cycle"]["RF-21 prep"] == 0
         # D.10: high mean overrun, but not worsening.
-        assert d["2TBS-B-003A"]["overrun_mean"] == pytest.approx(1.3062)
+        assert d["2TBS-B-003A"]["overrun_mean"] == pytest.approx(1.3022)
         assert d["2TBS-B-003A"]["overrun_slope_positive"] is False
 
 
@@ -233,17 +233,17 @@ class TestPhase1DAcceptance:
 
 SCENARIOS = {
     "RCP1_SEAL_LEAK": dict(
-        decision="ESCALATE", analogs=5, p80=52.75, tier="data_supported",
+        decision="ESCALATE", analogs=5, p80=51.0, tier="data_supported",
         emergence_type="regulatory_driven", regulatory=True,
-        criticality="critical", cp_drag=52.75, remaining_float=0.0),
+        criticality="critical", cp_drag=51.0, remaining_float=0.0),
     "SNUBBER_SCOPE": dict(
-        decision="DEFER", analogs=3, p80=10.95, tier="sme_informed",
+        decision="DEFER", analogs=3, p80=9.5, tier="sme_informed",
         emergence_type="scope_expansion", regulatory=False,
-        criticality="non_critical", cp_drag=0.0, remaining_float=165.05),
+        criticality="non_critical", cp_drag=0.0, remaining_float=166.5),
     "AFW_DRAIN_VALVE": dict(
         decision="DEFER", analogs=0, p80=5.2, tier="low_confidence",
         emergence_type="truly_unplanned", regulatory=False,
-        criticality="non_critical", cp_drag=0.0, remaining_float=214.8),
+        criticality="non_critical", cp_drag=0.0, remaining_float=206.8),
 }
 
 

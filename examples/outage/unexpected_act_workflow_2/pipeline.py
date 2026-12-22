@@ -133,6 +133,16 @@ _COMMON_DOMAIN_WORDS: Set[str] = {
     "recurrence", "suggest", "suggests", "suggests", "resolved", "fully",
     "possible", "possibly", "cause", "root", "enhance", "enhanced",
     "confirm", "confirmed", "strategy", "map", "cover", "casing",
+    # Plant equipment and test terms for the wider system set of the
+    # Millbrook Unit 2 case (examples/outage/millbrook_u2)
+    "engine", "breaker", "breakers", "gpm", "leakoff", "snubber", "snubbers",
+    "functional", "stroke", "battery", "diagnostic", "capacity", "heater",
+    "element", "elements", "beyond", "indications", "train", "rising",
+    "failed", "failure", "bus", "cooling", "maintenance", "flow", "class",
+    "overhaul", "disassembly", "isolation", "seat", "visual", "one", "two",
+    "rcp", "reactor", "coolant", "trip", "coil", "relay", "calibration",
+    "edg", "teardown", "system", "main", "rhr", "internal", "steam",
+    "generator", "readings", "repeat",
 }
 
 

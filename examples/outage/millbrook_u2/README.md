@@ -35,7 +35,7 @@ N = 5 training outages).
 
 | Component | Case | Risk score | Tier today | Emerged in RF-22 |
 |---|---|---|---|---|
-| 2RCS-P-001A RCP-1 seal | Strong evidence, 5 of 5, critical path | 2.0 | DATA-SUPPORTED | Yes |
+| 2RCS-P-001A RCP-1 seal | Strong evidence, 5 of 5, critical path | 2.0 | DATA-SUPPORTED | Yes (seal leak at RCS leak check) |
 | 2EGS-G-001A EDG-1 | Strong evidence, 4 of 5, critical path | 1.6 | DATA-SUPPORTED | Yes |
 | 2RCS-E-001A SG-1 tubes | 4 of 5, SME override (progressive wear) | 1.6 | SME-INFORMED | Yes |
 | 2RHS-P-001A RHR pump A | Moderate, 2 of 5, critical path | 0.8 | SME-INFORMED | No |
@@ -60,9 +60,9 @@ xfail for each that turns red when the item lands.
 
 | Scenario | Component | Inserted after | Today |
 |---|---|---|---|
-| `RCP1_SEAL_LEAK` | 2RCS-P-001A, TS 3.4.6 | T11 RCS leak check | ESCALATE, 5 analogs, 52.75 h drag |
+| `RCP1_SEAL_LEAK` | 2RCS-P-001A, TS 3.4.13 | T11 RCS leak check | ESCALATE, 5 analogs, 51 h drag |
 | `SNUBBER_SCOPE` | 2RCS-S-014A | T28 containment isolation valve test | DEFER, 3 analogs |
-| `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T36 SFP cooling train 1 | DEFER, 0 analogs (D.5 target: MONITOR) |
+| `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T56 CCW return to service | DEFER, 0 analogs (D.5 target: MONITOR) |
 
 - **Stage B** uses the component's CR and WO history from the dataset.
 - **Stage D** gets the training-outage emergent jobs on components of the same
@@ -75,6 +75,63 @@ xfail for each that turns red when the item lands.
   insertion activity. The resource-constrained Monte Carlo through the LOGOS
   adapter will replace it (risk platform plan items 1.2a and 1.3a); DACKAR
   does not import LOGOS.
+
+## Running it
+
+```python
+import sys
+sys.path[:0] = ["examples/outage/millbrook_u2",
+                "examples/outage/unexpected_act_workflow_1",
+                "examples/outage/unexpected_act_workflow_2"]
+import millbrook_u2_case as u2
+import pipeline
+
+# Pre-outage risk register for RF-22, compared with what emerged
+planning = pipeline.run_pipeline(include_ground_truth=True,
+                                 dataset=u2.load_planning_dataset())
+
+# Emergent-work advisor for one RF-22 event
+rcp = u2.run_scenario("RCP1_SEAL_LEAK")
+rcp["recommendation"]["decision_status"]   # "ESCALATE"
+```
+
+The RF-22 schedule (`rf22_schedule.json`) loads directly into the PRISM GUI.
+
+## What the records look like
+
+- **CRs** are raised during each operating cycle (at least about four months
+  before the outage). Readings in degradation CRs (seal leakoff, vibration,
+  stroke time, tube counts) rise within a cycle, restart near baseline after
+  the outage repair, and drift up from cycle to cycle.
+- **CR and WO numbers** run in date order within each year, and every WO
+  cites a CR that was written before it.
+- **RF-22 planned activities** use the LOGOS task text, duration, early start
+  and total float (unconstrained CPM). **RF-22 emergent work** starts when its
+  anchor activity finishes; its float and critical-path flag come from
+  inserting it into the same CPM.
+- The behavior each component exercises is recorded in
+  `metadata.component_profiles`, not in the component records, so the records
+  read like a plant export.
+
+## Limitations
+
+Keep these in mind when presenting results from this case:
+
+- **One planned work order per component per outage.** Real histories have
+  many WOs per component; this keeps every score traceable to the table above.
+- **Training outages have no full schedule.** Their activity records carry
+  float and critical-path flags only; RF-22 is the only outage with a network.
+- **Schedule impact is unconstrained CPM** (238 h for RF-22). With crews,
+  equipment and dose limits, LOGOS schedules RF-22 in 319 h, and the impact of
+  an emergent job can be larger. Most RF-22 emergent jobs have float in the
+  unconstrained network; RCP-1 at the leak check is on the critical path.
+- **Analogs are selected by a fixed family rule**, not by similarity ranking
+  (see Execution scenarios).
+- **Durations, dates and readings are synthetic.** They are chosen to be
+  plausible, not calibrated to any plant.
+- **The risk register's misses are by design.** 2EPS-B-001B (no CR before the
+  failure) and 2AFW-V-033A (not in the component list) show the method's blind
+  spots; they are not bugs.
 
 ## Provenance
 

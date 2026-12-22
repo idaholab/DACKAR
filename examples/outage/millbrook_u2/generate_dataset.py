@@ -31,9 +31,11 @@ All data is synthetic.  No plant records were used.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import random
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -75,12 +77,12 @@ COMPONENTS: List[Dict[str, Any]] = [
     dict(component_id="2RCS-P-001A", description="Reactor Coolant Pump 1 (RCP-1) seal package",
          system="Reactor Coolant", system_code="RCS", system_group="Reactor coolant",
          component_type="Pump", regulatory_constraint_flag=True,
-         notes="Tech Spec 3.4.6 (RCS loops)", rf22_tasks=["T24", "T25"],
+         notes="Tech Spec 3.4.13 (RCS operational leakage)", rf22_tasks=["T24", "T25"],
          family="pump_mechanical_seal", task_family="seal_replacement", discipline="MECH"),
     dict(component_id="2RCS-P-001B", description="Reactor Coolant Pump 2 (RCP-2) seal package",
          system="Reactor Coolant", system_code="RCS", system_group="Reactor coolant",
          component_type="Pump", regulatory_constraint_flag=True,
-         notes="Tech Spec 3.4.6 (RCS loops)", rf22_tasks=["T26", "T27"],
+         notes="Tech Spec 3.4.13 (RCS operational leakage)", rf22_tasks=["T26", "T27"],
          family="pump_mechanical_seal", task_family="seal_replacement", discipline="MECH"),
     dict(component_id="2RCS-H-001A", description="Pressurizer heater bank A",
          system="Reactor Coolant", system_code="RCS", system_group="Reactor coolant",
@@ -234,11 +236,12 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     # -> trend 0.3, moderate -> WATCH.
     "2RCS-H-001A": dict(case="weak_trend", deg=[0, 0, 0, 1, 0, 0], obs=[0, 0, 1, 0, 0, 1],
                         emg=[None, None, None, None, None, None], ovr="normal"),
-    # D.10: overrun high (about 1.30) but stable, not worsening.  Today it adds
+    # D.10: overrun high (about 1.30) but stable, not worsening (the last
+    # ratio is below the first, with margin for half-hour rounding).  Today it adds
     # 0.3 to the trend (0.3 escalation + 0.3 overrun = 0.6, escalating).
     "2TBS-B-003A": dict(case="d10_stable_overrun", deg=[0, 0, 1, 1, 1, 0], obs=[0, 1, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None],
-                        ovr=[1.32, 1.30, 1.31, 1.29, 1.30]),
+                        ovr=[1.34, 1.30, 1.32, 1.29, 1.27]),
     # D.11: burst of degradation CRs early (RF-18), quiet since.  Today the
     # slope compares only the first two training cycles, so it reads as rising.
     "2AFW-P-001A": dict(case="d11_early_burst", deg=[0, 3, 1, 0, 0, 0], obs=[1, 0, 0, 0, 0, 1],
@@ -264,11 +267,22 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     "2SFC-P-001A": dict(case="stable", deg=[0] * 6, obs=[0, 1, 1, 0, 0, 0], emg=[None] * 6, ovr="normal"),
 }
 
+# RF-22 emergent work: the RF-22 activity it follows (anchor) and, for the
+# three execution scenarios, the work-order text.  Components not listed here
+# follow their last RF-22 task.  Start time, float and critical-path flag come
+# from inserting the job after the anchor in the unconstrained CPM.
+RF22_EMERGENT_ANCHORS = {
+    "2RCS-P-001A": ("T11", "2RCS-P-001A MECH SEAL REPL — EMERGENT — SEAL LEAKAGE ~2 GPM FOUND "
+                           "DURING RCS LEAK CHECK. TS 3.4.13 ENTRY. REF {cr}"),
+    "2RCS-S-014A": ("T28", "2RCS-S-014A ADDL SNUBBER FUNCTIONAL TEST — EMERGENT — SCOPE EXPANSION "
+                           "TO 2 ADDL SNUBBERS FOLLOWING TEST FAILURE. REF {cr}"),
+}
+
 # The RF-22 emergent work on a component that is not in the component list
 # (no history, no analogs): the zero-analog execution scenario.
 UNCATALOGUED_RF22 = dict(
     component_id="2AFW-V-033A", description="AFW pump A discharge drain valve",
-    system_code="AFW", discipline="MECH", duration=4.0, on_critical_path=False,
+    system_code="AFW", discipline="MECH", duration=4.0, anchor="T56",
     text="2AFW-V-033A DRAIN VLV PACKING LKG NOTED DURING WALKDOWN — EMERGENT — "
          "REPACK VLV. NO PRIOR HISTORY ON THIS VALVE.",
 )
@@ -276,76 +290,109 @@ UNCATALOGUED_RF22 = dict(
 # ---------------------------------------------------------------------------
 # Text templates (kept within the Stage B NLP vocabulary of the planning demo)
 # ---------------------------------------------------------------------------
+# obs / deg are lists of variants; the variant is chosen by the cycle index and
+# the CR's position in the cycle, so a component's history reads as a
+# progression rather than one repeated sentence.  {v} is a reading that rises
+# with each degradation CR on the component.
 _FAMILY_TEXT = {
     "pump_mechanical_seal": dict(
-        obs="{tag} seal leakoff flow noted above baseline during monthly surveillance. Monitor.",
-        deg="{tag} mechanical seal leakage elevated — seal face wear possible. Trending high. Recommend repl next outage.",
+        obs=["{tag} seal leakoff flow noted above baseline during monthly surveillance. Monitor.",
+             "{tag} minor seal drip noted during walkdown. Monitor."],
+        deg=["{tag} seal leakoff flow elevated ({v} gpm vs 0.5 gpm baseline). Seal face wear possible. Recommend repl next outage.",
+             "{tag} mechanical seal leakage trending high ({v} gpm). Seal face wear possible. Recommend repl next outage.",
+             "{tag} seal leakoff {v} gpm, above prior readings. Repeat seal degradation. Recommend full seal repl next outage."],
+        v=(0.8, 0.15),
         planned="{tag} MECH SEAL INSP & PARTIAL REPL PER PROC",
         emergent="{tag} MECH SEAL REPL — EMERGENT — SEAL LEAKAGE ABOVE LIMITS FOUND DURING INSP. REF {cr}",
         base_hours=16.0, emergent_hours=(40.0, 56.0)),
     "sg_tube_bundle": dict(
-        obs="{tag} eddy current results acceptable. Minor tube wear indications noted. Monitor.",
-        deg="{tag} eddy current found tube wall loss above prior results. Tube wear trending. Plugging possible.",
+        obs=["{tag} eddy current results acceptable. Minor tube wear indications noted. Monitor."],
+        deg=["{tag} eddy current found tube wall loss on {v} tubes above prior results. Tube wear trending. Plugging possible.",
+             "{tag} eddy current found {v} tubes with wear above limits. Plugging required next outage."],
+        v=(4, 2),
         planned="{tag} EDDY CURRENT TUBE INSP & PLUG PER PROC",
         emergent="{tag} ADDL TUBE PLUGGING — EMERGENT — EDDY CURRENT FOUND NEW TUBE WEAR ABOVE LIMITS. REF {cr}",
         base_hours=24.0, emergent_hours=(14.0, 22.0)),
     "heater_element": dict(
-        obs="{tag} heater current reading low on one element during surveillance. Monitor.",
-        deg="{tag} heater element current below limits on two elements. Repl recommended.",
+        obs=["{tag} heater current reading low on one element during surveillance. Monitor."],
+        deg=["{tag} heater element current below limits on {v} elements. Repl recommended."],
+        v=(2, 1),
         planned="{tag} HEATER ELEMENT INSP & TEST",
         emergent="{tag} HEATER ELEMENT REPL — EMERGENT — FOUND FAILED ELEMENT DURING TEST. REF {cr}",
         base_hours=20.0, emergent_hours=(10.0, 16.0)),
     "snubber": dict(
-        obs="{tag} snubber walkdown found minor oil seepage on housing. Monitor.",
-        deg="{tag} snubber functional test results marginal. Oil leakage on housing. Repair possible.",
+        obs=["{tag} snubber walkdown found minor oil seepage on housing. Monitor.",
+             "{tag} snubber visual inspection acceptable. Minor oil seepage noted. Monitor."],
+        deg=["{tag} snubber functional test results marginal. Oil leakage on housing. Repair possible.",
+             "{tag} snubber functional test failed on {v} snubbers. Scope expansion possible next outage."],
+        v=(1, 1),
         planned="{tag} SNUBBER INSP & FUNCTIONAL TEST PER PROC",
         emergent="{tag} ADDL SNUBBER FUNCTIONAL TEST — EMERGENT — SCOPE EXPANSION FOLLOWING TEST FAILURE. REF {cr}",
         base_hours=8.0, emergent_hours=(6.0, 12.0)),
     "motor_operated_valve": dict(
-        obs="{tag} valve stroke time noted marginally above baseline during quarterly surveillance. Monitor.",
-        deg="{tag} valve stroke time above limits. Motor current elevated. Valve repair recommended.",
+        obs=["{tag} valve stroke time noted marginally above baseline during quarterly surveillance. Monitor.",
+             "{tag} valve stroke time within limits but above prior readings. Monitor."],
+        deg=["{tag} valve stroke time {v} s, above limits. Motor current elevated. Valve repair recommended.",
+             "{tag} valve stroke time {v} s, trending high. Repeat degradation. Valve repair recommended next outage."],
+        v=(11.5, 0.6),
         planned="{tag} VLV DIAGNOSTIC TEST & INSP PER PROC",
         emergent="{tag} VLV REPAIR — EMERGENT — STROKE TIME ABOVE LIMITS FOUND DURING TEST. REF {cr}",
         base_hours=20.0, emergent_hours=(16.0, 28.0)),
     "air_operated_valve": dict(
-        obs="{tag} valve seat leakage reading acceptable. Monitor.",
-        deg="{tag} valve seat leakage elevated during test. Repair possible.",
+        obs=["{tag} valve seat leakage reading acceptable. Monitor.",
+             "{tag} valve leakage test results acceptable. Monitor."],
+        deg=["{tag} valve seat leakage elevated during test. Repair possible."],
+        v=(1, 0),
         planned="{tag} VLV LEAKAGE TEST PER PROC",
         emergent="{tag} VLV SEAT REPAIR — EMERGENT — LEAKAGE ABOVE LIMITS. REF {cr}",
         base_hours=8.0, emergent_hours=(8.0, 14.0)),
     "centrifugal_pump": dict(
-        obs="{tag} noted vibration above baseline during quarterly surveillance. Maint notified. Monitor.",
-        deg="{tag} bearing vibration high and trending. Bearing wear possible. Recommend bearing repl next outage.",
+        obs=["{tag} noted vibration above baseline during quarterly surveillance. Maint notified. Monitor.",
+             "{tag} vibration reading within limits, above prior readings. Monitor."],
+        deg=["{tag} bearing vibration high ({v} in/s vs 0.30 in/s baseline) and trending. Bearing wear possible. Recommend bearing repl next outage.",
+             "{tag} bearing vibration {v} in/s, above limits. Bearing wear confirmed. Recommend bearing repl next outage.",
+             "{tag} bearing vibration {v} in/s during surveillance, rising since prior outage. Repeat degradation."],
+        v=(0.42, 0.05),
         planned="{tag} PUMP BEARING INSP & LUBE PER PROC",
         emergent="{tag} BEARING & IMPELLER REPL — EMERGENT — INSP FOUND BEARING WEAR BEYOND LIMITS. REF {cr}",
         base_hours=16.0, emergent_hours=(14.0, 24.0)),
     "diesel_engine": dict(
-        obs="{tag} engine vibration reading noted above baseline during monthly surveillance. Monitor.",
-        deg="{tag} engine bearing temp high during monthly surveillance. Bearing wear possible. Repair recommended.",
+        obs=["{tag} engine vibration reading noted above baseline during monthly surveillance. Monitor.",
+             "{tag} monthly surveillance results acceptable. Minor oil seepage noted. Monitor."],
+        deg=["{tag} engine bearing temp high ({v} F) during monthly surveillance. Bearing wear possible. Repair recommended.",
+             "{tag} engine bearing temp {v} F, above prior readings. Repeat degradation. Bearing insp recommended next outage."],
+        v=(195, 4),
         planned="{tag} ENGINE INSP & BEARING INSP PER PROC",
         emergent="{tag} ENGINE BEARING REPL — EMERGENT — INSP FOUND BEARING WEAR BEYOND LIMITS. REF {cr}",
         base_hours=20.0, emergent_hours=(18.0, 30.0)),
     "medium_voltage_breaker": dict(
-        obs="{tag} breaker test results acceptable. Minor wear noted. Monitor.",
-        deg="{tag} breaker trip time above limits during test. Repair recommended.",
+        obs=["{tag} breaker test results acceptable. Minor wear noted. Monitor."],
+        deg=["{tag} breaker trip time above limits during test. Repair recommended."],
+        v=(1, 0),
         planned="{tag} BREAKER INSP & TEST PER PROC",
         emergent="{tag} BREAKER REPL — EMERGENT — FOUND FAILED BREAKER DURING TEST. NO PRIOR CR.",
         base_hours=16.0, emergent_hours=(10.0, 18.0)),
     "motor_control_center": dict(
-        obs="{tag} test results acceptable. Monitor.",
-        deg="{tag} breaker test results marginal. Repair possible.",
+        obs=["{tag} test results acceptable. Monitor."],
+        deg=["{tag} breaker test results marginal. Repair possible."],
+        v=(1, 0),
         planned="{tag} BREAKER INSP & TEST PER PROC",
         emergent="{tag} BREAKER REPL — EMERGENT. REF {cr}",
         base_hours=12.0, emergent_hours=(6.0, 10.0)),
     "battery": dict(
-        obs="{tag} battery capacity test results acceptable. Monitor.",
-        deg="{tag} battery capacity below limits. Repl possible.",
+        obs=["{tag} battery capacity test results acceptable. Monitor.",
+             "{tag} monthly surveillance results acceptable. Monitor."],
+        deg=["{tag} battery capacity below limits. Repl possible."],
+        v=(1, 0),
         planned="{tag} BATTERY CAPACITY TEST PER PROC",
         emergent="{tag} BATTERY REPL — EMERGENT. REF {cr}",
         base_hours=20.0, emergent_hours=(12.0, 20.0)),
     "journal_bearing": dict(
-        obs="{tag} bearing oil temp noted above baseline. Monitor.",
-        deg="{tag} bearing vibration high and bearing temp elevated. Bearing wear possible.",
+        obs=["{tag} bearing oil temp noted above baseline. Monitor.",
+             "{tag} bearing vibration reading acceptable. Monitor."],
+        deg=["{tag} bearing vibration high and bearing temp elevated. Bearing wear possible.",
+             "{tag} bearing temp elevated, above prior readings. Bearing wear possible."],
+        v=(1, 0),
         planned="{tag} BEARING INSP & REPL PER PROC",
         emergent="{tag} BEARING REPL — EMERGENT — BEARING WEAR BEYOND LIMITS. REF {cr}",
         base_hours=12.0, emergent_hours=(10.0, 16.0)),
@@ -427,27 +474,47 @@ def _fmt_ts(d: dt.datetime) -> str:
     return d.strftime("%Y-%m-%d %H:%M")
 
 
-class _Ids:
-    """Sequential CR / WO numbers per year, matching CR-YYYY-NNNNN."""
+def _insert_after(tasks: List[Dict[str, Any]], anchor: str, duration: float) -> Dict[str, Any]:
+    """Unconstrained CPM with a job of *duration* inserted after *anchor*.
 
-    def __init__(self, rng: random.Random) -> None:
-        self._rng = rng
-        self._next: Dict[Tuple[str, int], int] = {}
+    Returns the job's earliest start (hours from outage start), its total
+    float and the change in project duration.
+    """
+    base = cpm(tasks)
+    inserted = copy.deepcopy(tasks)
+    for t in inserted:
+        if t["task_id"] == anchor:
+            downstream = t["successors"]
+            t["successors"] = ["EMG"]
+    inserted.append({"task_id": "EMG", "duration": duration, "successors": downstream})
+    new = cpm(inserted)
+    return {
+        "start_hours": new["tasks"]["EMG"]["es"],
+        "float_hours": new["tasks"]["EMG"]["tf"],
+        "drag_hours": new["duration"] - base["duration"],
+    }
 
-    def make(self, prefix: str, year: int) -> str:
-        key = (prefix, year)
-        if key not in self._next:
-            self._next[key] = self._rng.randint(1000, 4000) if prefix == "CR" else self._rng.randint(20000, 40000)
-        self._next[key] += self._rng.randint(3, 60)
-        return f"{prefix}-{year}-{self._next[key]:05d}"
+
+def _renumber(records: List[Dict[str, Any]], id_key: str, prefix: str,
+              rng: random.Random) -> Dict[str, str]:
+    """Assign CR-/WO-YYYY-NNNNN numbers in date order (one sequence per year)."""
+    mapping: Dict[str, str] = {}
+    counters: Dict[int, int] = {}
+    for rec in sorted(records, key=lambda r: (r["created_date"], r[id_key])):
+        year = int(rec["created_date"][:4])
+        if year not in counters:
+            counters[year] = rng.randint(1000, 3000) if prefix == "CR" else rng.randint(20000, 30000)
+        counters[year] += rng.randint(3, 60)
+        mapping[rec[id_key]] = f"{prefix}-{year}-{counters[year]:05d}"
+    return mapping
 
 
 def generate(seed: int = SEED) -> Dict[str, Any]:
     rng = random.Random(seed)
-    ids = _Ids(rng)
     schedule_doc = json.loads(SCHEDULE_FILE.read_text())
     rf22_tasks = {t["task_id"]: t for t in schedule_doc["tasks"]}
     rf22_cpm = cpm(schedule_doc["tasks"])
+    rf22_t0 = dt.datetime.combine(OUTAGE_START["RF-22"], dt.time(0))
 
     components_out: List[Dict[str, Any]] = []
     crs: List[Dict[str, Any]] = []
@@ -456,6 +523,12 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
     schedule: List[Dict[str, Any]] = []
     ground_truth: List[Dict[str, Any]] = []
     seq = {o: 100 for o in ALL_OUTAGES}
+    tmp = {"CR": 0, "WO": 0}
+
+    def tmp_id(prefix: str) -> str:
+        # Placeholder IDs; renumbered in date order at the end.
+        tmp[prefix] += 1
+        return f"{prefix}-TMP-{tmp[prefix]:05d}"
 
     def next_activity_id(outage: str, discipline: str) -> str:
         seq[outage] += rng.randint(1, 9)
@@ -478,7 +551,6 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
             "component_family": comp["family"],
             "task_family": comp["task_family"],
             "rf22_logos_tasks": list(comp["rf22_tasks"]),
-            "profile_case": prof["case"],
         })
 
         if isinstance(prof["ovr"], list):
@@ -489,52 +561,81 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
             if prof["ovr"] == "high":
                 ratios.sort()  # worsening
 
-        # RF-22 planned duration comes from the LOGOS schedule (primary task);
-        # earlier outages use the family base duration with some spread.
         primary = comp["rf22_tasks"][0] if comp["rf22_tasks"] else None
-        rf22_planned = float(rf22_tasks[primary]["duration"]) if primary else None
+        v0, dv = text["v"]
+        n_deg_seen = 0
 
         for k, outage in enumerate(ALL_OUTAGES):
             start = OUTAGE_START[outage]
             prev_end = (OUTAGE_START[ALL_OUTAGES[k - 1]] if k else start - dt.timedelta(days=548)) \
                 + dt.timedelta(days=OUTAGE_LENGTH_DAYS)
-            window_days = (start - prev_end).days - 30
+            # CRs are raised during the operating cycle, at least ~4 months
+            # before the outage, so the outage work orders can cite them.
+            window_days = (start - prev_end).days - 120
             cycle = f"{outage} prep"
             is_holdout = outage == HOLDOUT_OUTAGE
 
             # --- Condition reports in the prep window --------------------
+            # Readings restart near baseline after each outage's repair and
+            # drift up slowly from cycle to cycle (repeat degradation).
+            reading = v0 + 0.5 * dv * k
             cycle_crs: List[Dict[str, Any]] = []
             for category, n in (("observation", prof["obs"][k]), ("degradation", prof["deg"][k])):
-                for _ in range(n):
-                    created = prev_end + dt.timedelta(days=rng.randint(10, window_days))
+                variants = text["obs" if category == "observation" else "deg"]
+                # Dates first, in order, so readings rise with time.
+                dates = sorted(prev_end + dt.timedelta(days=rng.randint(10, window_days))
+                               for _ in range(n))
+                for j, created in enumerate(dates):
+                    if category == "degradation":
+                        value = reading
+                        reading = reading + dv
+                        variant = variants[min(n_deg_seen, len(variants) - 1)]
+                        n_deg_seen += 1
+                    else:
+                        value = None
+                        variant = variants[(k + j) % len(variants)]
+                    v_text = f"{round(value, 2):g}" if value is not None else ""
                     cycle_crs.append({
-                        "cr_id": ids.make("CR", created.year),
+                        "cr_id": tmp_id("CR"),
                         "component_id": cid,
                         "created_date": created.isoformat(),
                         "outage_cycle": cycle,
-                        "description_raw": text["obs" if category == "observation" else "deg"].format(tag=cid),
+                        "description_raw": variant.format(tag=cid, v=v_text),
                         "cr_category": category,
                         "linked_wo_id": None,
                     })
             cycle_crs.sort(key=lambda c: c["created_date"])
+            deg_crs = [c for c in cycle_crs if c["cr_category"] == "degradation"]
 
             # --- Planned work order + activity ---------------------------
-            has_planned = (not is_holdout) or bool(comp["rf22_tasks"])
+            has_planned = (not is_holdout) or bool(primary)
             planned_act: Optional[Dict[str, Any]] = None
             if has_planned:
-                planned_hrs = rf22_planned if (is_holdout and rf22_planned) else _round_half(
-                    text["base_hours"] * rng.uniform(0.85, 1.15))
-                actual_hrs = None if is_holdout else _round_half(planned_hrs * ratios[k])
+                if is_holdout:
+                    task = rf22_tasks[primary]
+                    tc = rf22_cpm["tasks"][primary]
+                    planned_hrs = float(task["duration"])
+                    p_start = rf22_t0 + dt.timedelta(hours=tc["es"])
+                    float_avail = tc["tf"]
+                    on_cp = tc["tf"] <= 1e-6
+                    planned_text = f"{cid} {task['description'].upper()}"
+                    actual_hrs = None
+                else:
+                    planned_hrs = _round_half(text["base_hours"] * rng.uniform(0.85, 1.15))
+                    p_start = dt.datetime.combine(start, dt.time(8)) + dt.timedelta(hours=rng.randint(24, 200))
+                    float_avail = float(rng.choice([0, 8, 12, 18, 24, 36, 48]))
+                    on_cp = float_avail == 0.0
+                    planned_text = text["planned"].format(tag=cid)
+                    actual_hrs = _round_half(planned_hrs * ratios[k])
                 wo_created = start - dt.timedelta(days=rng.randint(45, 90))
-                deg_crs = [c for c in cycle_crs if c["cr_category"] == "degradation"]
-                wo_id = ids.make("WO", wo_created.year)
+                wo_id = tmp_id("WO")
                 ref = f" REF {deg_crs[0]['cr_id']}." if deg_crs else ""
                 wos.append({
                     "wo_id": wo_id,
                     "component_id": cid,
                     "created_date": wo_created.isoformat(),
                     "outage_cycle": outage,
-                    "description_raw": text["planned"].format(tag=cid) + "." + ref,
+                    "description_raw": planned_text + "." + ref,
                     "wo_type": "corrective" if deg_crs else "preventive",
                     "planned_duration_hrs": planned_hrs,
                     "actual_duration_hrs": actual_hrs,
@@ -543,16 +644,12 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
                 })
                 if deg_crs:
                     deg_crs[0]["linked_wo_id"] = wo_id
-                p_start = dt.datetime.combine(start, dt.time(8)) + dt.timedelta(hours=rng.randint(24, 200))
-                on_cp = bool(primary) and rf22_cpm["tasks"][primary]["tf"] == 0.0 and is_holdout
-                float_avail = (rf22_cpm["tasks"][primary]["tf"] if (is_holdout and primary)
-                               else float(rng.choice([0, 8, 12, 18, 24, 36, 48])))
                 planned_act = {
                     "activity_id": next_activity_id(outage, comp["discipline"]),
                     "outage_id": outage,
                     "component_id": cid,
                     "linked_wo_id": wo_id,
-                    "description_raw": text["planned"].format(tag=cid),
+                    "description_raw": planned_text,
                     "discipline": comp["discipline"],
                     "planned_start": _fmt_ts(p_start),
                     "planned_end": _fmt_ts(p_start + dt.timedelta(hours=planned_hrs)),
@@ -563,7 +660,7 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
                     "actual_duration_hrs": actual_hrs,
                     "emergent_flag": False,
                     "emergence_category": None,
-                    "on_critical_path": on_cp if is_holdout else (float_avail == 0.0),
+                    "on_critical_path": on_cp,
                     "float_available_hrs": float_avail,
                     "logos_task_id": primary if is_holdout else None,
                 }
@@ -575,17 +672,30 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
             if emg:
                 lo, hi = text["emergent_hours"]
                 dur = _round_half(rng.uniform(lo, hi))
-                on_cp = emg == "cp"
-                deg_crs = [c for c in cycle_crs if c["cr_category"] == "degradation"]
                 cr_ref = deg_crs[-1]["cr_id"] if deg_crs else "NONE"
-                e_start = dt.datetime.combine(start, dt.time(6)) + dt.timedelta(hours=rng.randint(48, 240))
                 category = "SCOPE_EXPANSION" if comp["family"] == "snubber" else "DISCOVERY"
+                e_text = text["emergent"]
+                if is_holdout:
+                    if cid in RF22_EMERGENT_ANCHORS:
+                        anchor, custom = RF22_EMERGENT_ANCHORS[cid]
+                    else:
+                        anchor, custom = comp["rf22_tasks"][-1], None
+                    e_text = custom or e_text
+                    ins = _insert_after(schedule_doc["tasks"], anchor, dur)
+                    e_start = rf22_t0 + dt.timedelta(hours=ins["start_hours"])
+                    on_cp = ins["float_hours"] <= 1e-6
+                    float_avail = round(ins["float_hours"] + dur, 2) if not on_cp else 0.0
+                else:
+                    anchor = None
+                    e_start = dt.datetime.combine(start, dt.time(6)) + dt.timedelta(hours=rng.randint(48, 240))
+                    on_cp = emg == "cp"
+                    float_avail = 0.0 if on_cp else float(rng.choice([24, 28, 36, 48]))
                 emergent_act = {
                     "activity_id": next_activity_id(outage, comp["discipline"]),
                     "outage_id": outage,
                     "component_id": cid,
                     "linked_wo_id": None,
-                    "description_raw": text["emergent"].format(tag=cid, cr=cr_ref),
+                    "description_raw": e_text.format(tag=cid, cr=cr_ref),
                     "discipline": comp["discipline"],
                     "planned_start": None,
                     "planned_end": None,
@@ -596,12 +706,13 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
                     "emergent_flag": True,
                     "emergence_category": category,
                     "on_critical_path": on_cp,
-                    "float_available_hrs": 0.0 if on_cp else float(rng.choice([24, 28, 36, 48])),
+                    "float_available_hrs": float_avail,
                 }
                 if is_holdout:
+                    emergent_act["logos_anchor_task"] = anchor
                     ground_truth.append(emergent_act)
                 else:
-                    wo_id = ids.make("WO", e_start.year)
+                    wo_id = tmp_id("WO")
                     emergent_act["linked_wo_id"] = wo_id
                     wos.append({
                         "wo_id": wo_id,
@@ -619,7 +730,7 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
 
             crs.extend(cycle_crs)
 
-            # --- Schedule records (training outages only) ----------------
+            # --- Schedule records ----------------------------------------
             if not is_holdout:
                 if planned_act:
                     schedule.append({
@@ -657,7 +768,8 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
 
     # The uncatalogued RF-22 emergent item (zero analogs).
     u = UNCATALOGUED_RF22
-    e_start = dt.datetime.combine(OUTAGE_START["RF-22"], dt.time(6)) + dt.timedelta(hours=150)
+    ins = _insert_after(schedule_doc["tasks"], u["anchor"], u["duration"])
+    e_start = rf22_t0 + dt.timedelta(hours=ins["start_hours"])
     ground_truth.append({
         "activity_id": next_activity_id("RF-22", u["discipline"]),
         "outage_id": "RF-22",
@@ -673,15 +785,40 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
         "actual_duration_hrs": u["duration"],
         "emergent_flag": True,
         "emergence_category": "DISCOVERY",
-        "on_critical_path": u["on_critical_path"],
-        "float_available_hrs": 48.0,
+        "on_critical_path": ins["float_hours"] <= 1e-6,
+        "float_available_hrs": round(ins["float_hours"] + u["duration"], 2),
+        "logos_anchor_task": u["anchor"],
         "uncatalogued_component": True,
     })
+
+    # Renumber CRs and WOs in date order, then rewrite every reference.
+    id_map = _renumber(crs, "cr_id", "CR", rng)
+    id_map.update(_renumber(wos, "wo_id", "WO", rng))
+
+    def _sub(text: str) -> str:
+        return re.sub(r"(?:CR|WO)-TMP-\d{5}", lambda m: id_map[m.group(0)], text)
+
+    for cr in crs:
+        cr["cr_id"] = id_map[cr["cr_id"]]
+        cr["linked_wo_id"] = id_map.get(cr["linked_wo_id"]) if cr["linked_wo_id"] else None
+    for wo in wos:
+        wo["wo_id"] = id_map[wo["wo_id"]]
+        wo["description_raw"] = _sub(wo["description_raw"])
+    for act in activities + ground_truth:
+        if act.get("linked_wo_id"):
+            act["linked_wo_id"] = id_map[act["linked_wo_id"]]
+        act["description_raw"] = _sub(act["description_raw"])
+    crs.sort(key=lambda r: (r["created_date"], r["cr_id"]))
+    wos.sort(key=lambda r: (r["created_date"], r["wo_id"]))
 
     return {
         "metadata": {
             "plant": PLANT,
             "plant_id": PLANT_ID,
+            "description": (
+                "Synthetic outage history for a fictional PWR unit. No plant records were "
+                "used. RF-22 is the LOGOS 68-activity outage example; see README.md."
+            ),
             "generator": "examples/outage/millbrook_u2/generate_dataset.py",
             "seed": seed,
             "synthetic": True,
@@ -692,6 +829,7 @@ def generate(seed: int = SEED) -> Dict[str, Any]:
             "sme_override_ids": SME_OVERRIDE_IDS,
             "rf22_schedule": SCHEDULE_FILE.name,
             "rf22_unconstrained_cpm_hours": rf22_cpm["duration"],
+            "component_profiles": {cid: p["case"] for cid, p in PROFILES.items()},
             "counts": {},
         },
         "components": components_out,
