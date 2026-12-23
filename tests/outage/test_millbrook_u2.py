@@ -219,13 +219,13 @@ class TestPhase1DAcceptance:
     @pytest.mark.xfail(strict=True, reason="D.10: overrun adds to the trend only when it is "
                                            "above 1.15 and worsening")
     def test_d10_stable_overrun_does_not_count(self, planning_results):
-        # The CR histories of 2TBS-B-003A (this case) and 2RCS-H-001A (weak
-        # trend) are tuned to today's CR-frequency trend, which compares only
-        # the first two training cycles.  Under D.11's rule (recent half of the
-        # training cycles against the earliest half) both read 0.7, escalating,
-        # so this expected failure could never pass as written.  The branch
-        # that implements D.11 (mandd/zero-analog-rule) moves one or two CRs
-        # between cycles, keeping the totals, so each case tests only its item.
+        # This case must show no CR-frequency trend of its own, so that it
+        # tests only the overrun rule.  The CR histories of 2TBS-B-003A and
+        # 2RCS-H-001A (weak trend) are tuned to the rule that compares the
+        # first two training cycles; under the rule that compares the recent
+        # half of the training cycles with the earliest half both read 0.7,
+        # escalating, so this test could not pass.  The change to that rule
+        # also moves one or two of their CRs between cycles, keeping the totals.
         e = _entry(planning_results, "2TBS-B-003A")
         assert e["trend_score"] == pytest.approx(0.3)
         assert e["trend_label"] == "moderate"

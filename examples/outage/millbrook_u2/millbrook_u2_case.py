@@ -26,7 +26,7 @@ Stage E (schedule impact) is computed here on the RF-22 schedule
 emergent job, with Stage D's p80 duration, is inserted after its insertion
 activity and the project duration is recomputed.  This is the plain CPM
 baseline; the resource-constrained Monte Carlo through the LOGOS adapter
-(platform plan items 1.2a / 1.3a) will replace it.
+(through ``dackar.outage.schedule_engine``) will replace it.
 
 Scenarios (RF-22, all synthetic):
 
