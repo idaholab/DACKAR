@@ -1,14 +1,14 @@
 """
-Zero-analog rule (D.5): review findings Z1, Z2 and Z4 on the outage MR stack.
+Zero-analog rule: consistency between the evidence, the decision and the wording.
 
-Z1  The decision and the presentation use one test: no analog retained, or
-    Stage D's estimate is reference-only (analogs found, none with a recorded
-    duration).  Before, the decision read the analog count and the
-    presentation read the flag, so they could contradict.
-Z2  A running LCO clock (even 'normal') escalates a zero-analog case: Stage F
-    rules out both deferrals, so "no action is recommended" would be wrong.
-Z4  The defer-within-the-outage conclusion is worded from the option's own
-    critical-path impact.
+- The decision and the presentation use one test: no analog retained, or
+  Stage D's estimate is reference-only (analogs found, none with a recorded
+  duration).  Before, the decision read the analog count and the
+  presentation read the flag, so they could contradict.
+- A running LCO clock (even 'normal') escalates a zero-analog case: Stage F
+  rules out both deferrals, so "no action is recommended" would be wrong.
+- The defer-within-the-outage conclusion is worded from the option's own
+  critical-path impact.
 """
 from __future__ import annotations
 

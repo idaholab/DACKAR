@@ -263,7 +263,7 @@ class RecommendationSynthesizer:
                            option exists)
             ESCALATE     — primary option type is escalate_to_management (an
                            explicit escalation is never weakened)
-            ZERO-ANALOG RULE (D.5) — no usable similar past jobs: none found,
+            ZERO-ANALOG RULE — no usable similar past jobs: none found,
                            or none with a recorded duration (Stage D's
                            estimate is then reference-only).  Never an
                            automatic PROCEED or DEFER.
@@ -304,7 +304,7 @@ class RecommendationSynthesizer:
         if option_type == "escalate_to_management":
             return _ESCALATE
 
-        # ── Zero-analog rule (D.5) ────────────────────────────────────────────
+        # ── Zero-analog rule ────────────────────────────────────────────
         # With no similar past jobs the duration is not evidence-based, so the
         # tool must not commit to PROCEED or DEFER on it.  Checked before the
         # option mapping because Stage F can still recommend deferral (or an
@@ -313,7 +313,7 @@ class RecommendationSynthesizer:
             if (
                 _criticality_label(schedule_impact_assessment) != "non_critical"
                 or _policy.is_fail_closed(intake_result, schedule_impact_assessment)
-                # Z2: a running LCO clock (even 'normal') means the work cannot
+                # A running LCO clock (even 'normal') means the work cannot
                 # wait, so "no action is recommended" would be wrong.
                 or _policy.is_lco_active(intake_result)
             ):
@@ -658,7 +658,7 @@ class RecommendationSynthesizer:
 
         Returns None if primary_option is None (maps to INCONCLUSIVE).
 
-        Under the zero-analog rule (D.5) Stage F's top option is kept for
+        Under the zero-analog rule Stage F's top option is kept for
         reference, but it is not what the tool recommends: ``decision_note``
         says so, so a MONITOR result never reads as "defer" or "insert now".
         """
@@ -706,7 +706,7 @@ class RecommendationSynthesizer:
             2. historical_analog     — top-similarity analogs with duration data
             3. schedule_analysis     — CP drag / float analysis result
             4. condition_report      — highest-DQ CR from the component timeline
-            5. reference_estimate    — zero-analog rule (D.5): the fallback
+            5. reference_estimate    — zero-analog rule: the fallback
                duration, labelled reference only, when it is shown (not on
                MONITOR, where it is withheld)
 
@@ -849,7 +849,7 @@ class RecommendationSynthesizer:
                 supports=True,
             ))
 
-        # ── 5. Reference-only estimate (zero-analog rule, D.5) ────────────────
+        # ── 5. Reference-only estimate (zero-analog rule) ────────────────
         dist = historical_analogs.get("duration_distribution") or {}
         withhold, reference_only = _duration_presentation(historical_analogs, decision_status)
         if reference_only and not withhold and _has_estimate(dist):
@@ -1016,7 +1016,7 @@ class RecommendationSynthesizer:
         )
         dist = historical_analogs.get("duration_distribution") or {}
         if _no_analog_evidence(historical_analogs):
-            # Zero-analog rule (D.5): one reason instead of the generic
+            # Zero-analog rule: one reason instead of the generic
             # low-confidence and fallback lines, worded for what is shown.
             phrase = _no_analogs_phrase(historical_analogs)
             if decision_status == _MONITOR or not _has_estimate(dist):
@@ -1139,7 +1139,7 @@ def _has_estimate(dist: JsonDict) -> bool:
 
 
 def _no_analog_evidence(historical_analogs: JsonDict) -> bool:
-    """True when no similar past job can support the duration (D.5).
+    """True when no similar past job can support the duration.
 
     The one test used both to decide (MONITOR / ESCALATE) and to present the
     estimate: no analog was retained, or Stage D marked its estimate
@@ -1160,7 +1160,7 @@ def _no_analogs_phrase(historical_analogs: JsonDict) -> str:
 def _duration_presentation(
     historical_analogs: JsonDict, decision_status: Optional[str]
 ) -> Tuple[bool, bool]:
-    """How to present the duration under the zero-analog rule (D.5).
+    """How to present the duration under the zero-analog rule.
 
     Returns ``(withhold, reference_only)``: with no usable similar past job
     (:func:`_no_analog_evidence`) the estimate is withheld on MONITOR and

@@ -1,5 +1,5 @@
 """
-Stage C (temporal event chain) is off by default — risk-platform decision 11.
+Stage C (temporal event chain) is off by default.
 
 Causal attribution from CR/WO timing is not reliable enough on plant data, so
 the orchestrator no longer runs Stage C unless asked to

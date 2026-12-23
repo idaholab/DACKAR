@@ -9,7 +9,7 @@ Responsibilities:
     4. Resolve extracted entity mentions to canonical component / system IDs.
     5. Classify the emergence type (discovery, scope_expansion,
        regulatory_driven, schedule_optimization).  The former name
-       truly_unplanned is accepted as an alias of discovery (D.12).
+       truly_unplanned is accepted as an alias of discovery.
     6. Detect regulatory constraints (TS surveillance, NRC commitment, CAP
        commitment, hold points, ALARA).
     7. Compute data quality score and unknown abbreviation rate.
@@ -120,7 +120,7 @@ _SCHEDULE_OPT_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Emergence types (D.12).  ``discovery`` is the paper's DISCOVERY category; it
+# Emergence types.  ``discovery`` is the paper's DISCOVERY category; it
 # replaces the former name ``truly_unplanned``, which is still accepted.
 EMERGENCE_TYPES = (
     "discovery",

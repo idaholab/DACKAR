@@ -23,21 +23,21 @@ Expected values are today's code.  A change to the analytics that alters them
 fails here and has to be made on purpose: update the value in the same commit
 and say why.
 
-Acceptance tests for the Phase 1-D items
+Acceptance tests for four rule changes
 ----------------------------------------
-Components in the dataset exercise specific changes (risk platform plan,
-items D.5, D.8, D.10 and D.11), all implemented; ``TestPhase1DAcceptance``
-checks each.
+Components in the dataset exercise four rule changes (the zero-analog rule,
+the MONITOR tier, the stable-overrun rule and the frequency-trend rule), all
+implemented; ``TestPlanningRuleAcceptance`` checks each.
 
-- D.8  (2FWS-P-001A, rs 0.4; 2CCW-P-001A, rs 0.2): one emergent outage and no
+- MONITOR tier (2FWS-P-001A, rs 0.4; 2CCW-P-001A, rs 0.2): one emergent outage and no
   escalating trend is listed as MONITOR (previously SME-INFORMED).
-- D.10 (2TBS-B-003A): a high but stable overrun (about 1.30, not worsening)
+- Stable overrun (2TBS-B-003A): a high but stable overrun (about 1.30, not worsening)
   does not add to the trend score (previously 0.6, escalating).
-- D.11 (2AFW-P-001A): a burst of degradation CRs in RF-18 that has died out
+- Frequency trend (2AFW-P-001A): a burst of degradation CRs in RF-18 that has died out
   reads as a falling frequency: the recent half of the training cycles is
   compared with the earliest half (previously only the first two training
   cycles, which read it as rising).
-- D.5  (AFW_DRAIN_VALVE): zero analogs on non-critical, non-regulatory work
+- Zero-analog rule (AFW_DRAIN_VALVE): zero analogs on non-critical, non-regulatory work
   gives MONITOR with no duration estimate presented (previously an automatic
   DEFER with a 5.2 h estimate).
 """
@@ -108,11 +108,11 @@ REGISTER = [
     ("2RHS-P-001A", "sme_informed", "moderate", 0.4, 0.8),
     ("2RCS-S-014A", "sme_informed", "moderate", 0.3, 0.6),
     ("2SIS-V-012A", "sme_informed", "escalating", 0.7, 0.0),      # first failure
-    ("2FWS-P-001A", "monitor", "insufficient_data", 0.0, 0.4),    # D.8
-    ("2CCW-P-001A", "monitor", "insufficient_data", 0.0, 0.2),    # D.8
+    ("2FWS-P-001A", "monitor", "insufficient_data", 0.0, 0.4),    # MONITOR tier
+    ("2CCW-P-001A", "monitor", "insufficient_data", 0.0, 0.2),    # MONITOR tier
     ("2RCS-H-001A", "low_confidence_watch", "moderate", 0.3, 0.0),
-    ("2TBS-B-003A", "low_confidence_watch", "moderate", 0.3, 0.0),  # D.10
-    ("2AFW-P-001A", "low_confidence_watch", "moderate", 0.3, 0.0),  # D.11
+    ("2TBS-B-003A", "low_confidence_watch", "moderate", 0.3, 0.0),  # stable overrun
+    ("2AFW-P-001A", "low_confidence_watch", "moderate", 0.3, 0.0),  # frequency trend
     ("2EPS-B-001B", None, "insufficient_data", 0.0, 0.0),         # no precursor
     ("2RCS-P-001B", None, "no_signal", 0.0, 0.0),
     ("2RCS-E-001B", None, "no_signal", 0.0, 0.0),
@@ -197,13 +197,13 @@ class TestPlanningRegister:
         assert sorted(gt["false_negatives"]) == ["2AFW-V-033A", "2EPS-B-001B"]
         assert len(gt["true_negatives_confirmed"]) == 10
 
-    def test_trend_details_behind_d10_and_d11(self, planning_results):
+    def test_trend_details_behind_the_trend_rules(self, planning_results):
         d = planning_results["stage_d"]
-        # D.11: recent half (RF-20, RF-21: 0 + 0) minus earliest half
+        # Frequency trend: recent half (RF-20, RF-21: 0 + 0) minus earliest half
         # (RF-17, RF-18: 0 + 3) degradation CRs.
         assert d["2AFW-P-001A"]["freq_slope"] == pytest.approx(-3.0)
         assert d["2AFW-P-001A"]["deg_counts_by_cycle"]["RF-18 prep"] == 3
-        # D.10: high mean overrun, but not worsening; flat CR frequency.
+        # Stable overrun: high mean overrun, but not worsening; flat CR frequency.
         assert d["2TBS-B-003A"]["overrun_mean"] > 1.15
         assert d["2TBS-B-003A"]["overrun_slope_positive"] is False
         assert d["2TBS-B-003A"]["freq_slope"] == pytest.approx(0.0)
@@ -211,11 +211,11 @@ class TestPlanningRegister:
         assert d["2EGS-G-001A"]["freq_slope"] == pytest.approx(1.0)
 
 
-class TestPhase1DAcceptance:
-    """The behavior each Phase 1-D planning item asks for."""
+class TestPlanningRuleAcceptance:
+    """The behavior each planning rule change asks for."""
 
     @pytest.mark.parametrize("cid", ["2FWS-P-001A", "2CCW-P-001A"])
-    def test_d8_single_event_is_monitor(self, planning_results, cid):
+    def test_single_event_is_monitor(self, planning_results, cid):
         # 0 < rs < 0.5 without an escalating trend: on the register, but as
         # MONITOR, with no pre-staging action.
         e = _entry(planning_results, cid)
@@ -228,7 +228,7 @@ class TestPhase1DAcceptance:
         assert e["trend_score"] == pytest.approx(0.3)
         assert e["trend_label"] == "moderate"
 
-    def test_d11_early_burst_is_not_rising(self, planning_results):
+    def test_early_burst_is_not_rising(self, planning_results):
         e = _entry(planning_results, "2AFW-P-001A")
         assert e["trend_label"] != "escalating"
 
@@ -296,8 +296,8 @@ def test_analogs_come_from_the_generated_history(execution_results):
     assert ids == history
 
 
-def test_d5_zero_analog_is_monitor_with_no_estimate(execution_results):
-    # D.5: zero analogs on non-critical, non-regulatory work gives MONITOR,
+def test_zero_analog_is_monitor_with_no_estimate(execution_results):
+    # Zero-analog rule: zero analogs on non-critical, non-regulatory work gives MONITOR,
     # never an automatic DEFER, and no duration estimate is presented.  Stage
     # D keeps a planned-duration reference (Stage E still needs a duration to
     # size the schedule impact), labelled reference-only.

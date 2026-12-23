@@ -25,7 +25,7 @@ Known deviations from the paper
    second factor of Eq. 2 on the cycles with a degradation CR, as Eq. 2 is
    written.  1.0 is the Eq. 2 value; the tier (SME-INFORMED) is unchanged.
 2. Scenario 3 (zero analogs): the paper reports no duration estimate ("—").
-   With the zero-analog rule (D.5) the recommendation presents none on
+   With the zero-analog rule the recommendation presents none on
    MONITOR; Stage D still carries the planned-duration fallback internally,
    labelled reference-only, because Stage E needs a duration.
 
@@ -124,7 +124,7 @@ def test_snubber_float_remaining_after_insertion(execution_results):
 
 def test_zero_analog_case_has_no_estimate(execution_results):
     # Table 3 reports no p80 ("—") for the zero-analog scenario.  Under the
-    # zero-analog rule (D.5) the recommendation presents no estimate on
+    # zero-analog rule the recommendation presents no estimate on
     # MONITOR; Stage D keeps its planned-duration fallback, labelled
     # reference-only, for Stage E.
     rec = execution_results["SCENARIO_UNKNOWN_COMPONENT"]["recommendation"]
@@ -136,7 +136,7 @@ def test_zero_analog_case_has_no_estimate(execution_results):
 
 
 def test_zero_analog_on_the_critical_path_escalates():
-    # D.5, critical case: the same zero-analog scenario, but the job lands on
+    # Zero-analog rule, critical case: the same zero-analog scenario, but the job lands on
     # the critical path.  No automatic PROCEED: ESCALATE, with the fallback
     # shown as reference only.
     import copy

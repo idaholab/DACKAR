@@ -430,8 +430,8 @@ class OutageOrchestratorConfig:
     """Optional human-readable label appended to the run_id for traceability."""
 
     run_temporal_chain: bool = False
-    """Run Stage C (temporal event chain).  Off by default (risk-platform
-    decision 11): causal attribution from CR/WO timing is not reliable enough
+    """Run Stage C (temporal event chain).  Off by default:
+    causal attribution from CR/WO timing is not reliable enough
     on plant data.  When False the orchestrator does not call the injected
     ``temporal_chain_scorer`` and passes downstream an empty chain with
     ``causal_posture = "not_assessed"``, which Stage F scores as neutral.

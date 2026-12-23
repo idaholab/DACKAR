@@ -120,7 +120,7 @@ def not_assessed_chain(
 ) -> JsonDict:
     """TemporalEventChain for a run with Stage C switched off.
 
-    Stage C is off by default (risk-platform decision 11: causal attribution
+    Stage C is off by default (causal attribution
     from CR/WO timing is not reliable enough on plant data).  This stand-in
     has no chain links and posture ``not_assessed``, which Stage F treats as
     neutral, so the stage cannot influence the recommendation.

@@ -1,11 +1,11 @@
-"""Tests for D.12 (the DISCOVERY emergence category) and D.13 (the
-defer-within-the-outage option).
+"""Tests for the DISCOVERY emergence category and the
+defer-within-the-outage option.
 
-D.12: Stage A names the unexpected-find category ``discovery``, the paper's
+DISCOVERY: Stage A names the unexpected-find category ``discovery``, the paper's
 DISCOVERY.  The former name ``truly_unplanned`` and the paper's upper-case
 labels are accepted as input and normalized.
 
-D.13: Stage F offers ``defer_within_outage`` next to ``defer_to_post_outage``
+Defer within the outage: Stage F offers ``defer_within_outage`` next to ``defer_to_post_outage``
 (paper section 4.5): the work is still done in this outage, later, in the float
 left on its path.  It is checked for downstream resource conflicts and for
 hold-point conflicts, and Stage G maps it to DEFER with its own wording.
@@ -117,7 +117,7 @@ def _within(result):
 
 
 # ===========================================================================
-# D.12 — DISCOVERY
+# DISCOVERY
 # ===========================================================================
 
 class TestNormalizeEmergenceType:
@@ -198,7 +198,7 @@ class TestStageAEmitsDiscovery:
 
 
 # ===========================================================================
-# D.13 — defer within the outage
+# Defer within the outage
 # ===========================================================================
 
 class TestDeferWithinOutageFeasibility:
@@ -315,7 +315,7 @@ class TestDeferWithinOutageResourceConflicts:
     @pytest.mark.parametrize("posture", [
         "supported", "partial", "weak", "insufficient_data", "not_assessed"])
     def test_urgency_treats_it_like_inserting_now(self, posture):
-        # Review Z3: the work is still done in this outage, so a low-urgency
+        # The work is still done in this outage, so a low-urgency
         # posture must not reward waiting (it is scored as an action).  With
         # no conflict to clear it scores the same as insert_now, and the tie
         # goes to insert_now.

@@ -1,12 +1,12 @@
 """
-Unit tests for the pre-outage planning scores (risk platform items D.8, D.10, D.11).
+Unit tests for the pre-outage planning scores.
 
 - ``RiskTierService.assign_tier``: a component enters the register through
   ``causal_score >= 0.5`` or an escalating trend; weaker causal evidence is
-  listed as MONITOR (D.8).
+  listed as MONITOR.
 - ``TrendAnalysisService``: the overrun term counts only when the mean ratio is
-  above 1.15 *and* worsening (D.10); the frequency term compares the most
-  recent half of the training cycles with the earliest half (D.11).
+  above 1.15 *and* worsening; the frequency term compares the most
+  recent half of the training cycles with the earliest half.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from dackar.outage.outage_uncertainty.services.trend_analysis_service import (
 
 
 # ---------------------------------------------------------------------------
-# Tiers (D.8)
+# Tiers
 # ---------------------------------------------------------------------------
 
 class TestAssignTier:
@@ -56,7 +56,7 @@ class TestAssignTier:
 
 
 # ---------------------------------------------------------------------------
-# Trend (D.10, D.11)
+# Trend
 # ---------------------------------------------------------------------------
 
 def _history(deg, obs=None, ratios=None):

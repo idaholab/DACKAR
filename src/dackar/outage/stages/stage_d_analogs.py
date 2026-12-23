@@ -1006,7 +1006,7 @@ class HistoricalAnalogRetriever:
             }, True
 
         # ── Fallback path (zero analogs) ──────────────────────────────────────
-        # Zero-analog rule (D.5): with no similar past jobs the estimate is not
+        # Zero-analog rule: with no similar past jobs the estimate is not
         # evidence.  It is kept so Stage E can still size the schedule impact,
         # but it is labelled reference-only; Stage G withholds it (MONITOR) or
         # shows it as reference only (ESCALATE), and never PROCEEDs or DEFERs

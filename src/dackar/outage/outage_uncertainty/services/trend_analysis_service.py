@@ -140,7 +140,7 @@ class TrendAnalysisService:
 
         # Training cycles in time order (as listed in cycle_order).  The
         # frequency trend compares the most recent half with the earliest
-        # half (risk platform plan item D.11); with two training outages
+        # half; with two training outages
         # that is the later cycle minus the earlier one.
         t_cycles = [f"{oid} prep" for oid in training_outages]
         rank = {c: i for i, c in enumerate(cycle_order)}

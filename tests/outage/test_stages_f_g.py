@@ -679,7 +679,7 @@ class TestDetermineDecisionStatus:
 
     def test_n5_monitor_blocked_when_criticality_is_critical(self):
         """N5 fix: critical path activity must not be demoted to MONITOR even with
-        zero analogs and low_confidence.  Under the zero-analog rule (D.5) it is
+        zero analogs and low_confidence.  Under the zero-analog rule it is
         not an automatic PROCEED either: it escalates for analyst review."""
         opt = _option("insert_now", cp_impact_hours=0.0)
         result = self._call(
@@ -687,7 +687,7 @@ class TestDetermineDecisionStatus:
             criticality_label="critical",
         )
         assert result == "ESCALATE", (
-            "Critical path activity with no analogs must ESCALATE (D.5), not PROCEED"
+            "Critical path activity with no analogs must ESCALATE (zero-analog rule), not PROCEED"
         )
 
     def test_n5_monitor_not_blocked_for_non_critical(self):
@@ -702,7 +702,7 @@ class TestDetermineDecisionStatus:
     def test_n5_no_schedule_impact_reads_as_unknown(self):
         """Absent schedule_impact_assessment → criticality reads as unknown, so
         with zero analogs the decision escalates: a missing schedule is not
-        treated as safely non-critical (D.5 review fix)."""
+        treated as safely non-critical."""
         synth = _synth()
         ha = _analogs(confidence_tier="low_confidence", analog_count=0)
         opt = _option("insert_now", cp_impact_hours=0.0)
@@ -3320,7 +3320,7 @@ class TestSafetyClassificationDeferGate:
 
 
 # ===========================================================================
-# Zero-analog rule (D.5): never an automatic PROCEED or DEFER without analogs
+# Zero-analog rule: never an automatic PROCEED or DEFER without analogs
 # ===========================================================================
 
 class TestZeroAnalogRule:

@@ -93,7 +93,7 @@ def escalation_reason(
         cp_impact_unavailable | no_analogs | escalate_option |
         cp_drag_threshold | unknown
 
-    ``zero_analogs`` marks the zero-analog rule (D.5): no similar past job
+    ``zero_analogs`` marks the zero-analog rule: no similar past job
     with a recorded duration, for work that is on or near the critical path,
     whose criticality is unknown, or with a running LCO clock.  A running
     clock (any status, including 'normal') is named as the reason, since it

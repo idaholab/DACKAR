@@ -53,7 +53,7 @@ Tier assignment rules (applied in priority order)
 
 Rules 3-5 follow the PHM paper (Section 4.3): a component enters the register
 through ``causal_score >= 0.5`` or an escalating trend; weaker causal evidence
-is listed as MONITOR (risk platform plan item D.8).
+is listed as MONITOR.
 
 Intended caller
 ---------------

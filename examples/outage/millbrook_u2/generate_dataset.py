@@ -226,11 +226,11 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     # Moderate evidence: 3 of 5, off the critical path: 3/5 x 1.0 = 0.6.
     "2RCS-S-014A": dict(case="moderate_evidence", deg=[1, 0, 1, 0, 1, 1], obs=[0, 1, 0, 1, 0, 0],
                         emg=["nc", None, "nc", None, "nc", "nc"], ovr="normal"),
-    # D.8 boundary: one emergent outage, critical path, no trend: 1/5 x 2.0 = 0.4
+    # MONITOR-tier boundary: one emergent outage, critical path, no trend: 1/5 x 2.0 = 0.4
     # -> MONITOR (below 0.5, not escalating).
     "2FWS-P-001A": dict(case="d8_single_event", deg=[0, 0, 1, 0, 0, 0], obs=[0, 0, 0, 0, 0, 0],
                         emg=[None, None, "cp", None, None, None], ovr="normal"),
-    # D.8 boundary: one emergent outage, off the critical path: 1/5 x 1.0 = 0.2
+    # MONITOR-tier boundary: one emergent outage, off the critical path: 1/5 x 1.0 = 0.2
     # -> MONITOR.
     "2CCW-P-001A": dict(case="d8_single_event", deg=[0, 0, 1, 0, 0, 0], obs=[0, 0, 0, 0, 0, 0],
                         emg=[None, None, "nc", None, None, None], ovr="normal"),
@@ -243,7 +243,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     # -> trend 0.3, moderate -> WATCH.
     "2RCS-H-001A": dict(case="weak_trend", deg=[0, 0, 1, 0, 0, 0], obs=[0, 1, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None], ovr="normal"),
-    # D.10: overrun high (about 1.30) but stable, not worsening (the last
+    # Stable overrun: overrun high (about 1.30) but stable, not worsening (the last
     # ratio is below the first, with margin for half-hour rounding), and a
     # flat CR frequency (1 -> 1).  The overrun no longer counts: trend 0.3
     # (escalation only), moderate -> WATCH.  Counting any mean above 1.15
@@ -251,7 +251,7 @@ PROFILES: Dict[str, Dict[str, Any]] = {
     "2TBS-B-003A": dict(case="d10_stable_overrun", deg=[1, 0, 1, 0, 1, 0], obs=[0, 1, 0, 0, 0, 1],
                         emg=[None, None, None, None, None, None],
                         ovr=[1.34, 1.30, 1.32, 1.29, 1.27]),
-    # D.11: burst of degradation CRs early (RF-18), quiet since: the frequency
+    # Frequency trend: burst of degradation CRs early (RF-18), quiet since: the frequency
     # trend is falling (3 -> 0), so only the escalation counts (0.3, WATCH).
     # Comparing just the first two training cycles read it as rising.
     "2AFW-P-001A": dict(case="d11_early_burst", deg=[0, 3, 1, 0, 0, 0], obs=[1, 0, 0, 0, 0, 1],

@@ -78,7 +78,7 @@ _W_COST = 0.10
 # (for example a crew conflict it clears).
 _NON_ACTION_TYPES = {_DEFER, _ESCALATE}
 
-# Regulatory driver types that prohibit deferral WITHIN the outage (D.13).
+# Regulatory driver types that prohibit deferral WITHIN the outage.
 # Work deferred within the outage is still completed before restart, so the
 # "complete this outage" constraints (TS surveillance, NRC commitment, license
 # basis inspection) do not block it; a hold point does, because the outage
@@ -618,7 +618,7 @@ class InsertionOptionGenerator:
         schedule_impact: JsonDict,
         analogs: JsonDict,
     ) -> JsonDict:
-        """Generate the defer_within_outage option (D.13, paper section 4.5).
+        """Generate the defer_within_outage option (paper section 4.5).
 
         The work is still done in this outage, but later: it moves into the
         float left on its path after insertion (Stage E's
