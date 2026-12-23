@@ -104,7 +104,8 @@ def _stub_component_event_timeline(
     a component_id (e.g. no resolved_component_ids and no known_component_id).
 
     All history fields are empty/zero so downstream stages degrade gracefully:
-    Stage C produces ``causal_posture = "insufficient_data"`` with zero chain links.
+    Stage C (when switched on) produces ``causal_posture = "insufficient_data"``
+    with zero chain links; when off, the chain is ``not_assessed`` as for any run.
     Stage D runs independently and is unaffected.
     Stage G cannot raise KG-derived attention flags (correct — no KG data available).
 

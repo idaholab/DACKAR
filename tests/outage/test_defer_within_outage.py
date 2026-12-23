@@ -130,6 +130,8 @@ class TestNormalizeEmergenceType:
         ("SCOPE EXPANSION", "scope_expansion"),
         ("regulatory-driven", "regulatory_driven"),
         ("Schedule Optimization", "schedule_optimization"),
+        ("REGULATORY", "regulatory_driven"),
+        ("OPTIMIZATION", "schedule_optimization"),
         ("unknown", "unknown"),
         ("  scope_expansion ", "scope_expansion"),
     ])
@@ -141,9 +143,24 @@ class TestNormalizeEmergenceType:
         assert normalize_emergence_type(value) is None
 
     def test_types_match_the_intake_schema(self):
+        # The schemas also accept the deprecated former name, so stored
+        # artifacts still validate; Stage A never writes it.
         enum = _schema("activity_intake_result.json")["properties"]["emergence_type"]["enum"]
-        assert set(enum) == set(EMERGENCE_TYPES)
-        assert "truly_unplanned" not in enum
+        assert set(enum) == set(EMERGENCE_TYPES) | {"truly_unplanned"}
+        assert "truly_unplanned" not in EMERGENCE_TYPES
+
+    def test_analog_schema_accepts_the_deprecated_name(self):
+        prop = (_schema("historical_analogs.json")["properties"]["analogs"]["items"]
+                ["properties"]["emergence_type"])
+        assert {"discovery", "truly_unplanned", None} <= set(prop["enum"])
+
+    @pytest.mark.parametrize("given", ["REGULATORY", "truly_unplanned", None])
+    def test_input_record_with_emergence_type_is_schema_valid(self, given):
+        record = {"activity_id": "EA-9", "outage_id": "RF-22", "plant_id": "MB",
+                  "raw_description": "Pump seal leak found during walkdown",
+                  "detection_timestamp": START, "source_system": "manual",
+                  "emergence_type": given}
+        jsonschema.validate(record, _schema("emergent_activity.json"))
 
 
 class TestStageAEmitsDiscovery:
@@ -162,10 +179,15 @@ class TestStageAEmitsDiscovery:
         assert conf < 0.60
         assert "discovery" in why
 
-    @pytest.mark.parametrize("given", ["truly_unplanned", "DISCOVERY"])
-    def test_old_and_paper_names_are_normalized(self, given):
+    @pytest.mark.parametrize("given, expected", [
+        ("truly_unplanned", "discovery"),
+        ("DISCOVERY", "discovery"),
+        ("REGULATORY", "regulatory_driven"),
+        ("OPTIMIZATION", "schedule_optimization"),
+    ])
+    def test_old_and_paper_names_are_normalized(self, given, expected):
         et, conf, why = self._classify({"emergence_type": given}, "perform work")
-        assert et == "discovery"
+        assert et == expected
         assert conf == 1.0
         assert repr(given) in why
 
@@ -291,6 +313,18 @@ class TestDeferWithinOutageResourceConflicts:
                      _conflict("2025-04-08T10:00:00+00:00")]
         opt = _within(_generate(_schedule(remaining_float=40.0, conflicts=conflicts)))
         assert "at least 10.0 h later" in opt["rationale"]
+
+    @pytest.mark.parametrize("ends", [[None], ["not a date"],
+                                      ["2025-04-08T03:00:00+00:00", None]])
+    def test_conflict_kept_when_a_window_end_cannot_be_read(self, ends):
+        # An unreadable end could last past any later start, so the
+        # conflicts are not cleared on a guess.
+        opt = _within(_generate(_schedule(remaining_float=40.0,
+                                          conflicts=[_conflict(e) for e in ends])))
+        assert opt["feasible"]
+        assert len(opt["resource_conflicts"]) == len(ends)
+        assert "cannot be read" in opt["rationale"]
+        assert "at least" not in opt["rationale"]
 
     def test_remaining_float_after_the_shift_sets_criticality(self):
         opt = _within(_generate(_schedule(remaining_float=12.0,

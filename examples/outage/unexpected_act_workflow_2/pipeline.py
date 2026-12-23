@@ -142,7 +142,7 @@ _COMMON_DOMAIN_WORDS: Set[str] = {
     "overhaul", "disassembly", "isolation", "seat", "visual", "one", "two",
     "rcp", "reactor", "coolant", "trip", "coil", "relay", "calibration",
     "edg", "teardown", "system", "main", "rhr", "internal", "steam",
-    "generator", "readings", "repeat",
+    "generator",
 }
 
 
@@ -833,6 +833,12 @@ def _generic_finding_and_recommendation(
 # Pipeline orchestrator
 # ===========================================================================
 
+_REQUIRED_DATASET_KEYS = (
+    "components", "condition_reports", "work_orders", "activities", "schedule",
+    "training_outages", "cycle_order", "holdout_outage", "plant",
+)
+
+
 def run_pipeline(
     include_ground_truth: bool = False,
     dataset: Optional[Dict[str, Any]] = None,
@@ -852,13 +858,20 @@ def run_pipeline(
         (RF22_GROUND_TRUTH for the built-in dataset).
     dataset : dict, optional
         Run on another dataset instead of the built-in Millbrook Unit 1 data
-        (for example ``millbrook_u2.load_planning_dataset()``).  Keys:
-        ``components``, ``condition_reports``, ``work_orders``,
-        ``activities``, ``schedule``, ``ground_truth``,
-        ``training_outages``, ``cycle_order``, ``holdout_outage``,
-        ``sme_override_ids`` and ``plant``.  The hand-written finding and
-        recommendation text exists only for the built-in components, so
-        other datasets get a generic text built from the tier and scores.
+        (for example ``millbrook_u2_case.load_planning_dataset()``).
+        Required keys: ``components``, ``condition_reports``,
+        ``work_orders``, ``activities``, ``schedule``,
+        ``training_outages``, ``cycle_order``, ``holdout_outage`` and
+        ``plant``.  Optional: ``ground_truth``, ``sme_override_ids`` and
+        ``narratives``.  ``narratives`` (default False) adds the
+        hand-written finding and recommendation text, which exists only
+        for the built-in Unit 1 components; without it each flagged
+        component gets a generic text built from its tier and scores.
+
+    Raises
+    ------
+    ValueError
+        If ``dataset`` lacks a required key.
 
     Returns
     -------
@@ -882,6 +895,9 @@ def run_pipeline(
             "plant": "Millbrook Nuclear Station Unit 1",
             "narratives": True,
         }
+    missing = [k for k in _REQUIRED_DATASET_KEYS if k not in dataset]
+    if missing:
+        raise ValueError(f"run_pipeline: dataset is missing required keys {missing}")
     training_outages = list(dataset["training_outages"])
     cycle_order = list(dataset["cycle_order"])
     holdout_outage = dataset["holdout_outage"]

@@ -499,7 +499,7 @@ class RecommendationSynthesizer:
         p50: Optional[float] = dist.get("p50_hours")
         cp_drag: float = float(cp_impact.get("cp_drag_hours") or 0.0)
         float_consumed: float = float(float_analysis.get("float_consumed_hours") or 0.0)
-        criticality_label: str = float_analysis.get("criticality_label", "non_critical")
+        criticality_label: str = float_analysis.get("criticality_label", "unknown")
 
         # Build primary conclusion sentence
         if decision_status == _INCONCLUSIVE:
@@ -511,12 +511,16 @@ class RecommendationSynthesizer:
             # State the ACTUAL escalation cause rather than always blaming CP
             # drag — this decision can now come from a regulatory/LCO/unknown-CP
             # condition too (PR#78 [2]).
+            primary_type = (primary_option or {}).get("option_type")
             reason = _policy.escalation_reason(
                 intake_result or {},
                 schedule_impact,
-                option_type=(primary_option or {}).get("option_type"),
+                option_type=primary_type,
                 cp_drag_hours=cp_drag,
-                zero_analogs=no_evidence,
+                # An explicit escalation decides before the zero-analog rule
+                # (see _determine_decision_status), so the rule is only the
+                # reason when it made the decision.
+                zero_analogs=no_evidence and primary_type != "escalate_to_management",
             )
             conclusion = (
                 f"Escalate to management — {_policy.escalation_reason_text(reason)}. "
@@ -859,7 +863,8 @@ class RecommendationSynthesizer:
                 source_id=basis,
                 snippet=(
                     f"Reference only, {_no_analogs_phrase(historical_analogs)}: duration "
-                    f"p50 {dist.get('p50_hours')} h, p80 {dist.get('p80_hours')} h "
+                    f"p50 {_fmt_hours(dist.get('p50_hours'))} h, "
+                    f"p80 {_fmt_hours(dist.get('p80_hours'))} h "
                     f"(basis: {basis.replace('_', ' ')}). Not evidence; confirm "
                     "with the work planner."
                 ),
@@ -943,7 +948,7 @@ class RecommendationSynthesizer:
 
         return {
             "cp_impact_hours": float(cp_impact.get("cp_drag_hours") or 0.0),
-            "criticality_label": float_analysis.get("criticality_label", "non_critical"),
+            "criticality_label": float_analysis.get("criticality_label", "unknown"),
             "float_consumed_hours": float(
                 float_analysis.get("float_consumed_hours") or 0.0
             ),
@@ -1155,6 +1160,14 @@ def _no_analogs_phrase(historical_analogs: JsonDict) -> str:
     if _analog_count(historical_analogs) == 0:
         return "no similar past jobs"
     return "no similar past jobs with a recorded duration"
+
+
+def _fmt_hours(value: Any) -> str:
+    """Hours to one decimal for text, or "n/a" when missing."""
+    try:
+        return f"{float(value):.1f}"
+    except (TypeError, ValueError):
+        return "n/a"
 
 
 def _duration_presentation(

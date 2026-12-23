@@ -429,9 +429,19 @@ def _successor_links(task: Dict[str, Any]) -> List[Tuple[str, float]]:
 def cpm(tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Forward/backward pass with finish-to-start lags.
 
-    Returns ``{"duration": float, "tasks": {task_id: {es, ef, ls, lf, tf}}}``.
     This is the unconstrained critical-path calculation (no resources), the
     same baseline LOGOS ``Pert`` computes before resource leveling.
+
+    Args:
+        tasks: Plan tasks with ``task_id``, ``duration`` (hours) and
+            ``successors`` (ids or ``{task_id, lag_hours}`` mappings).
+
+    Returns:
+        ``{"duration": float, "tasks": {task_id: {es, ef, ls, lf, tf}}}``,
+        times in hours from the plan start.
+
+    Raises:
+        ValueError: If the successor links contain a cycle.
     """
     by_id = {t["task_id"]: t for t in tasks}
     preds: Dict[str, List[Tuple[str, float]]] = {tid: [] for tid in by_id}
@@ -477,11 +487,42 @@ def cpm(tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _round_half(x: float) -> float:
+    """Round to the nearest half hour."""
     return round(x * 2.0) / 2.0
 
 
 def _fmt_ts(d: dt.datetime) -> str:
+    """Timestamp in the dataset's ``YYYY-MM-DD HH:MM`` form."""
     return d.strftime("%Y-%m-%d %H:%M")
+
+
+def insert_job_after(tasks: List[Dict[str, Any]], anchor: str, duration: float,
+                     job_id: str = "EMG") -> Tuple[List[Dict[str, Any]], List[Any]]:
+    """Insert a job in series after *anchor*, ahead of the anchor's successors.
+
+    Args:
+        tasks: Plan tasks (not modified).
+        anchor: Task the job follows.
+        duration: Job duration in hours.
+        job_id: Task id for the job.
+
+    Returns:
+        ``(tasks_with_job, downstream)``: a copy of *tasks* with the job
+        added, and the anchor's original successors, which now follow the job.
+
+    Raises:
+        ValueError: If *anchor* is not a task id.
+    """
+    by_id = {t["task_id"]: t for t in tasks}
+    if anchor not in by_id:
+        raise ValueError(f"insertion task {anchor!r} is not in the schedule")
+    downstream = list(by_id[anchor]["successors"])
+    inserted = copy.deepcopy(tasks)
+    for t in inserted:
+        if t["task_id"] == anchor:
+            t["successors"] = [job_id]
+    inserted.append({"task_id": job_id, "duration": duration, "successors": downstream})
+    return inserted, downstream
 
 
 def _insert_after(tasks: List[Dict[str, Any]], anchor: str, duration: float) -> Dict[str, Any]:
@@ -491,12 +532,7 @@ def _insert_after(tasks: List[Dict[str, Any]], anchor: str, duration: float) -> 
     float and the change in project duration.
     """
     base = cpm(tasks)
-    inserted = copy.deepcopy(tasks)
-    for t in inserted:
-        if t["task_id"] == anchor:
-            downstream = t["successors"]
-            t["successors"] = ["EMG"]
-    inserted.append({"task_id": "EMG", "duration": duration, "successors": downstream})
+    inserted, _ = insert_job_after(tasks, anchor, duration)
     new = cpm(inserted)
     return {
         "start_hours": new["tasks"]["EMG"]["es"],
@@ -520,6 +556,19 @@ def _renumber(records: List[Dict[str, Any]], id_key: str, prefix: str,
 
 
 def generate(seed: int = SEED) -> Dict[str, Any]:
+    """Build the whole dataset from *seed*.
+
+    Walks every component profile in ``PROFILES`` through the six outages,
+    writing its CRs, work orders, outage activities and schedule records,
+    then the RF-22 events and ground truth; finally numbers the records in
+    date order.
+
+    Args:
+        seed: Random seed; the committed dataset uses ``SEED``.
+
+    Returns:
+        The dataset dict, before ``_finalize`` adds the record counts.
+    """
     rng = random.Random(seed)
     schedule_doc = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
     rf22_tasks = {t["task_id"]: t for t in schedule_doc["tasks"]}
@@ -864,6 +913,7 @@ def content_digest(path: Path) -> str:
 
 
 def _finalize(data: Dict[str, Any]) -> str:
+    """Add the record counts to the metadata and serialize as committed."""
     data["metadata"]["counts"] = {
         k: len(data[k]) for k in
         ("components", "condition_reports", "work_orders", "activities", "schedule", "rf22_ground_truth")
@@ -872,6 +922,11 @@ def _finalize(data: Dict[str, Any]) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """Command line: rewrite the dataset, or with ``--check`` compare it.
+
+    Returns:
+        0 on success, 1 when ``--check`` finds the committed file out of date.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true",
                         help="fail if the committed dataset differs from a fresh generation")

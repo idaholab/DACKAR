@@ -106,9 +106,10 @@ causal_score = (n_outages_with_degradation_cr / n_training_outages)
 | Tier | Trigger | Recommended action |
 |---|---|---|
 | **DATA-SUPPORTED** | causal_score ≥ 1.5 (emergent history + degradation evidence) | Pre-order parts; allocate contingency crew to pool |
-| **SME-INFORMED** | 0.5 ≤ causal_score < 1.5 (degradation history, no prior emergent) | Stage spare components; SME walkdown inspection on day 1 |
-| **WATCH** | Escalating trend only; no emergent precedent | Monitor closely; inspector attention required at system opening |
-| **— (not flagged)** | causal_score < 0.5, no escalation signal | No action required |
+| **SME-INFORMED** | 0.5 ≤ causal_score < 1.5, or an escalating trend (with or without prior emergent work) | Stage spare components; SME walkdown inspection on day 1 |
+| **MONITOR** | 0 < causal_score < 0.5 (e.g. a single prior emergent event), no escalating trend | Keep on the risk register; too weak to justify pre-staging |
+| **WATCH** | causal_score = 0 and a moderate trend | Monitor closely; inspector attention required at system opening |
+| **— (not flagged)** | causal_score = 0, no trend signal | No action required |
 
 ---
 

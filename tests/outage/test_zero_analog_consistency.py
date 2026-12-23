@@ -9,6 +9,8 @@ Zero-analog rule: consistency between the evidence, the decision and the wording
   rules out both deferrals, so "no action is recommended" would be wrong.
 - The defer-within-the-outage conclusion is worded from the option's own
   critical-path impact.
+- An explicit escalation decides before the zero-analog rule, so its reason
+  is the escalation, not the rule.
 """
 from __future__ import annotations
 
@@ -121,3 +123,28 @@ class TestZ4DeferWithinConclusion:
         text = self._conclusion(2.0)
         assert "critical path is still extended by about 2.0 h" in text
         assert "not extended" not in text
+
+
+class TestExplicitEscalationReason:
+    """An explicit escalate option is never attributed to the zero-analog rule."""
+
+    def _conclusion(self, ha, criticality_label="non_critical"):
+        return _synth()._build_executive_summary(
+            "ESCALATE", _option("escalate_to_management"), "low_confidence", [],
+            ha, _schedule_impact(criticality_label=criticality_label),
+            intake_result=_intake_result())["primary_conclusion"]
+
+    def test_names_the_escalation_not_the_rule(self):
+        text = self._conclusion(_zero_analogs_without_flag())
+        assert policy.escalation_reason_text("escalate_option") in text
+        assert "not clearly off the critical path" not in text
+        # The missing evidence is still stated.
+        assert "No similar past jobs exist." in text
+        assert "reference estimate only" in text
+
+    def test_rule_still_named_when_it_decided(self):
+        text = _synth()._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [],
+            _zero_analogs_without_flag(), _schedule_impact(criticality_label="critical"),
+            intake_result=_intake_result())["primary_conclusion"]
+        assert "not clearly off the critical path" in text

@@ -124,6 +124,18 @@ def not_assessed_chain(
     from CR/WO timing is not reliable enough on plant data).  This stand-in
     has no chain links and posture ``not_assessed``, which Stage F treats as
     neutral, so the stage cannot influence the recommendation.
+
+    Args:
+        emergent_activity: The intake record; its activity id and interval
+            are copied into the chain.
+        component_event_timeline: Stage B's timeline; only the component id
+            is read.
+        run_context: Must contain ``run_id``; ``started_at`` sets
+            ``generated_at``.
+
+    Returns:
+        A TemporalEventChain with no links, posture ``not_assessed`` and
+        ``provenance.stage_c_enabled`` False.
     """
     run_id: str = run_context["run_id"]
     (start, end), is_point = TemporalChainScorer()._parse_activity_interval(emergent_activity)

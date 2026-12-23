@@ -113,6 +113,16 @@ class TestFrequencyTrend:
         t = TrendAnalysisService().compute({"X": hist}, cycles, ["C1", "C0"])["X"]
         assert t["freq_slope"] == pytest.approx(2.0)
 
+    def test_training_cycle_missing_from_cycle_order_is_ignored(self, caplog):
+        # CX has no place in time; counted as the most recent cycle it would
+        # turn the rising C0 -> C1 trend into a falling one.
+        cycles = ["C0 prep", "C1 prep", "C2 prep"]
+        hist = _history([1, 2, 0])
+        with caplog.at_level("WARNING"):
+            t = TrendAnalysisService().compute({"X": hist}, cycles, ["C0", "C1", "CX"])["X"]
+        assert t["freq_slope"] == pytest.approx(1.0)
+        assert "CX prep" in caplog.text
+
     def test_one_training_cycle_has_no_trend(self):
         assert _trend(_history([2, 0]), 1)["freq_slope"] is None
 

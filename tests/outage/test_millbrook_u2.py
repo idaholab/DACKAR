@@ -45,9 +45,12 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+from pathlib import Path
 
 import pytest
 
+import dackar.outage
 import generate_dataset
 import millbrook_u2_case as u2
 import pipeline as planning_pipeline
@@ -146,6 +149,25 @@ def planning_results():
             include_ground_truth=True, dataset=u2.load_planning_dataset())
 
 
+def test_planning_cards_use_the_generic_text(planning_results):
+    # Unit 2 has no hand-written narratives, so every flagged component's card
+    # is built from its own tier and scores.
+    recs = planning_results["stage_g"]["recommendations"]
+    assert recs
+    for cid, rec in recs.items():
+        comp = next(c for c in u2.load_planning_dataset()["components"] if c["component_id"] == cid)
+        assert rec["finding"].startswith(f"{comp['description']}: tier '{rec['confidence_tier']}'")
+        assert rec["recommendation"] == (
+            "Review the evidence chain with the cognizant engineer before the outage.")
+
+
+def test_planning_dataset_missing_a_key_is_rejected():
+    dataset = dict(u2.load_planning_dataset())
+    del dataset["cycle_order"]
+    with pytest.raises(ValueError, match="cycle_order"):
+        planning_pipeline.run_pipeline(dataset=dataset)
+
+
 def _entry(results, cid):
     return next(e for e in results["stage_g"]["risk_register"] if e["component_id"] == cid)
 
@@ -158,6 +180,9 @@ class TestPlanningRegister:
         assert planning_results["holdout_outage"] == "RF-22"
 
     def test_stage_a_and_b_quality_gates(self, planning_results):
+        # The NLP gate passes because workflow 2's known-word set includes the
+        # Unit 2 equipment and test terms (pipeline.py); without them about
+        # 17.5% of the tokens are unknown and the gate warns.
         assert planning_results["stage_a"]["quality_summary"]["quality_gate_passed"]
         nlp = planning_results["stage_b"]["nlp_quality"]
         assert nlp["quality_gate_passed"] and not nlp["quality_gate_warning"]
@@ -284,6 +309,26 @@ class TestExecutionScenarios:
         assert fa["remaining_float_after"] == pytest.approx(SCENARIOS[scenario]["remaining_float"])
         assert schedule["cp_impact"]["cp_drag_hours"] == pytest.approx(SCENARIOS[scenario]["cp_drag"])
         assert schedule["cp_impact"]["baseline_cp_hours"] == pytest.approx(238.0)
+
+    def test_artifacts_match_their_schemas(self, execution_results, scenario):
+        import jsonschema
+        schemas = Path(dackar.outage.__file__).parent / "schemas"
+
+        def check(artifact, name):
+            schema = json.loads((schemas / f"{name}.json").read_text(encoding="utf-8"))
+            errors = [e.message for e in jsonschema.Draft7Validator(schema).iter_errors(artifact)]
+            assert not errors, f"{name}: {errors[:3]}"
+
+        check(u2._activity(scenario), "emergent_activity")
+        res = execution_results[scenario]
+        for key, name in [("intake", "activity_intake_result"),
+                          ("timeline", "component_event_timeline"),
+                          ("temporal", "temporal_event_chain"),
+                          ("analogs", "historical_analogs"),
+                          ("schedule", "schedule_impact_assessment"),
+                          ("options", "insertion_options"),
+                          ("recommendation", "outage_activity_recommendation")]:
+            check(res[key], name)
 
 
 def test_analogs_come_from_the_generated_history(execution_results):

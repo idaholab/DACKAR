@@ -58,7 +58,10 @@ Output shape (per component)
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
+
+LOGGER = logging.getLogger(__name__)
 
 JsonDict = Dict[str, Any]
 
@@ -140,11 +143,18 @@ class TrendAnalysisService:
 
         # Training cycles in time order (as listed in cycle_order).  The
         # frequency trend compares the most recent half with the earliest
-        # half; with two training outages
-        # that is the later cycle minus the earlier one.
-        t_cycles = [f"{oid} prep" for oid in training_outages]
+        # half; with two training outages that is the later cycle minus the
+        # earlier one.  A training cycle missing from cycle_order has no
+        # place in time (and no counts), so it is dropped rather than
+        # counted as the most recent cycle with no reports.
         rank = {c: i for i, c in enumerate(cycle_order)}
-        t_cycles.sort(key=lambda c: rank.get(c, len(rank)))
+        t_cycles = [f"{oid} prep" for oid in training_outages]
+        unordered = [c for c in t_cycles if c not in rank]
+        if unordered:
+            LOGGER.warning(
+                "Trend analysis for %s: training cycle(s) %s are not in "
+                "cycle_order and are ignored.", component_id, unordered)
+        t_cycles = sorted((c for c in t_cycles if c in rank), key=rank.__getitem__)
         half = len(t_cycles) // 2
         count_early = sum(deg_counts_by_cycle.get(c, 0) for c in t_cycles[:half])
         count_recent = sum(deg_counts_by_cycle.get(c, 0) for c in t_cycles[len(t_cycles) - half:])

@@ -237,6 +237,16 @@ class TestConfidenceTierIndependent:
         expected = unit1_rcp["recommendation"]["executive_summary"]["confidence_tier"]
         assert rec["executive_summary"]["confidence_tier"] == expected
 
+    def test_the_posture_does_reach_the_options(self, unit1_rcp):
+        # Guards the test above: the postures must change what Stage G is
+        # given (the option scores), or an unchanged tier would prove nothing.
+        scores = set()
+        for posture in ("supported", "weak", "insufficient_data", NOT_ASSESSED):
+            chain = _with_posture(unit1_rcp["temporal"], posture)
+            options = _options(unit1_rcp, chain)["options"]
+            scores.add(tuple(sorted((o["option_type"], o["risk_score"]) for o in options)))
+        assert len(scores) > 1
+
 
 # ---------------------------------------------------------------------------
 # Millbrook Unit 2: same decisions with Stage C on or off

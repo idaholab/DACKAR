@@ -627,6 +627,8 @@ class InsertionOptionGenerator:
         Feasibility:
           * the float after insertion must be known and positive — with no float
             (or CP impact unavailable) any later start extends the outage;
+          * Stage E must not label the work critical: with the crew-aware
+            engine the work can be critical while float remains on its path;
           * an active LCO clock means the work cannot wait (same gate as
             defer_to_post_outage).
         Safety-related work is NOT blocked: it is still repaired before restart.
@@ -634,7 +636,7 @@ class InsertionOptionGenerator:
         Downstream resource conflicts: Stage E reports conflicts over the
         proposed insertion window.  When the float is large enough to start the
         work after the last conflict window ends, those conflicts are cleared;
-        otherwise they stay on the option.  Crew availability at the later start
+        otherwise, or when a window end cannot be read, they stay on the option.  Crew availability at the later start
         is not re-assessed by Stage E, and the option says so in its assumptions.
 
         Hold-point conflicts are checked in _check_regulatory_clearance.
@@ -709,14 +711,23 @@ class InsertionOptionGenerator:
             criticality_label = stage_label
         else:
             start = _parse_dt(insertion_point.get("proposed_start"))
+            window_known = True
             if resource_conflicts:
+                # Every conflict needs a readable window end: one that cannot
+                # be read could last past any later start, so the conflicts
+                # are kept rather than cleared on a guess.
                 ends = [_parse_dt(c.get("window_end")) for c in resource_conflicts]
-                ends = [e for e in ends if e is not None]
-                if start is not None and ends:
+                window_known = start is not None and all(e is not None for e in ends)
+                if window_known:
                     shift = max(0.0, (max(ends) - start).total_seconds() / 3600.0)
-                else:
-                    shift = float(dist.get("p50_hours") or 0.0)
-            if resource_conflicts and shift <= room + _FLOAT_EPSILON:
+            if resource_conflicts and not window_known:
+                rationale = (
+                    f"Defer within the outage — schedule the work later in this "
+                    f"outage, within the {room:.1f} h of float left on its path; "
+                    f"{cp_clause}. The resource-conflict window cannot be read, so "
+                    f"the conflict(s) remain."
+                )
+            elif resource_conflicts and shift <= room + _FLOAT_EPSILON:
                 conflicts_after = []
                 rationale = (
                     f"Defer within the outage — start the work at least {shift:.1f} h "

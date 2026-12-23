@@ -129,16 +129,27 @@ EMERGENCE_TYPES = (
     "schedule_optimization",
     "unknown",
 )
-_EMERGENCE_TYPE_ALIASES = {"truly_unplanned": "discovery"}
+_EMERGENCE_TYPE_ALIASES = {
+    "truly_unplanned": "discovery",
+    # The paper's short labels for the last two categories.
+    "regulatory": "regulatory_driven",
+    "optimization": "schedule_optimization",
+}
 
 
 def normalize_emergence_type(value: Any) -> Optional[str]:
     """Return the canonical emergence type for ``value``, or None.
 
     Case-insensitive; spaces and hyphens read as underscores, so the paper's
-    labels (``DISCOVERY``, ``SCOPE EXPANSION``) are accepted, and the former
-    name ``truly_unplanned`` maps to ``discovery``.  Returns None for an empty
-    or unrecognized value.
+    labels (``DISCOVERY``, ``SCOPE EXPANSION``, ``REGULATORY``,
+    ``OPTIMIZATION``) are accepted, and the former name ``truly_unplanned``
+    maps to ``discovery``.
+
+    Args:
+        value: An emergence type from a source record, in any case.
+
+    Returns:
+        One of ``EMERGENCE_TYPES``, or None for an empty or unrecognized value.
     """
     if value is None:
         return None

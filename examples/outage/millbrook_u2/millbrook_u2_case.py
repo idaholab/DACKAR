@@ -63,7 +63,7 @@ if str(HERE) not in sys.path:
 if str(_WORKFLOW_1) not in sys.path:
     sys.path.insert(0, str(_WORKFLOW_1))
 
-from generate_dataset import cpm  # noqa: E402
+from generate_dataset import cpm, insert_job_after  # noqa: E402
 
 from dackar.outage.stages.stage_a_intake import ActivityIntakeProcessor  # noqa: E402
 from dackar.outage.stages.stage_b_kg_timeline import KGTimelineBuilder  # noqa: E402
@@ -80,6 +80,8 @@ from demo_scenarios import _StubKGDriver, _StubRetrievalIndex  # noqa: E402
 JsonDict = Dict[str, Any]
 
 _DISCIPLINE = {"MECH": "mechanical", "ELEC": "electrical", "I&C": "instrumentation"}
+# Stage E's duration-tier scores (stage_e_schedule._CONFIDENCE_SCORE).
+_TIER_SCORE = {"data_supported": 0.9, "sme_informed": 0.6, "low_confidence": 0.3}
 NEAR_CRITICAL_FLOAT_HOURS = 8.0  # ScheduleImpactConfig.near_critical_float_threshold_hours
 
 
@@ -89,6 +91,7 @@ NEAR_CRITICAL_FLOAT_HOURS = 8.0  # ScheduleImpactConfig.near_critical_float_thre
 
 @lru_cache(maxsize=1)
 def _dataset() -> JsonDict:
+    """The committed dataset, read once (callers must not modify it)."""
     return json.loads(DATASET_FILE.read_text(encoding="utf-8"))
 
 
@@ -127,6 +130,7 @@ def load_planning_dataset() -> JsonDict:
 # ---------------------------------------------------------------------------
 
 def _ground_truth(component_id: str) -> JsonDict:
+    """The RF-22 ground-truth record for *component_id* (KeyError if none)."""
     for g in _dataset()["rf22_ground_truth"]:
         if g["component_id"] == component_id:
             return g
@@ -151,10 +155,9 @@ SCENARIO_SPECS: Dict[str, JsonDict] = {
         component_id="2RCS-S-014A",
         system_id="RCS",
         raw_description=(
-            "While performing scheduled snubber inspection on RCS loop piping snubber group 14 "
-            "(2RCS-S-014A), technician identified two additional snubbers requiring "
-            "functional testing after a test failure. "
-            "Scope addition to the existing snubber work order. "
+            "During snubber functional testing on RCS loop piping snubber group 14 "
+            "(2RCS-S-014A), a test failure means two additional snubbers require "
+            "functional testing. Scope addition to the snubber test sample. "
             "Additional work estimated 8 hours."
         ),
         planned_duration_hours=8.0,
@@ -175,6 +178,7 @@ SCENARIO_SPECS: Dict[str, JsonDict] = {
 
 
 def _component(component_id: str) -> Optional[JsonDict]:
+    """The component record, or None for a component not in the list."""
     for c in _dataset()["components"]:
         if c["component_id"] == component_id:
             return c
@@ -227,6 +231,12 @@ def analog_pool(component_id: str) -> List[_DictActivityCase]:
     whose component has the same component family and task family as
     *component_id*.  A component that is not in the component list has no
     family, hence no analogs.
+
+    Args:
+        component_id: The emergent job's component.
+
+    Returns:
+        Analog cases in the form ``_StubRetrievalIndex`` serves to Stage D.
     """
     d = _dataset()
     comps = {c["component_id"]: c for c in d["components"]}
@@ -257,9 +267,9 @@ def analog_pool(component_id: str) -> List[_DictActivityCase]:
 
 
 def _activity(name: str) -> JsonDict:
+    """The scenario's emergent activity (schema ``emergent_activity.json``)."""
     spec = SCENARIO_SPECS[name]
     truth = _ground_truth(spec["component_id"])
-    comp = _component(spec["component_id"])
     return {
         "activity_id": f"ACT-{name}",
         "outage_id": "RF-22",
@@ -273,8 +283,6 @@ def _activity(name: str) -> JsonDict:
         "planned_duration_hours": spec["planned_duration_hours"],
         "safety_classification": spec["safety_classification"],
         "discipline": _DISCIPLINE.get(truth["discipline"], "mechanical"),
-        "component_family": comp["component_family"] if comp else None,
-        "task_family": comp["task_family"] if comp else None,
     }
 
 
@@ -285,6 +293,18 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
     The emergent job (duration = Stage D p80, or the planned estimate when
     Stage D has none) is inserted after *insertion_task* and before that
     task's successors.  Critical-path drag is the change in project duration.
+
+    Args:
+        activity: The scenario's emergent activity.
+        analogs: Stage D's output (its ``duration_distribution`` is used).
+        insertion_task: RF-22 task the job follows.
+        run_id: Run id for the artifact.
+
+    Returns:
+        A ``schedule_impact_assessment.json`` artifact.
+
+    Raises:
+        ValueError: If *insertion_task* is not in the RF-22 schedule.
     """
     schedule = load_rf22_schedule()
     tasks = schedule["tasks"]
@@ -293,15 +313,8 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
     p80 = dist.get("p80_hours")
     duration = float(p80 if p80 is not None else activity["planned_duration_hours"])
 
-    by_id = {t["task_id"]: t for t in tasks}
-    anchor = by_id[insertion_task]
     emergent_id = f"EMG-{activity['activity_id']}"
-    inserted = copy.deepcopy(tasks)
-    for t in inserted:
-        if t["task_id"] == insertion_task:
-            downstream = t["successors"]
-            t["successors"] = [emergent_id]
-    inserted.append({"task_id": emergent_id, "duration": duration, "successors": downstream})
+    inserted, downstream = insert_job_after(tasks, insertion_task, duration, emergent_id)
     new = cpm(inserted)
 
     available = base["tasks"][insertion_task]["tf"]
@@ -321,10 +334,10 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
         "generated_at": activity["detection_timestamp"],
         "schedule_version_id": "RF-22-BASELINE",
         "insertion_point": {
-            "task_id": insertion_task,
-            "task_name": anchor["description"],
-            "phase": "maintenance_window",
+            "emergent_task_id": emergent_id,
             "after_task_id": insertion_task,
+            "before_task_id": downstream[0] if downstream else None,
+            "outage_phase": "maintenance",
         },
         "duration_estimate": {
             "p50_hours": dist.get("p50_hours"),
@@ -346,8 +359,16 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
         },
         "displaced_tasks": [],
         "resource_conflicts": [],
-        "confidence": None,
+        # Stage E's weighting with complete schedule data and no Monte Carlo:
+        # 0.60 x duration-tier score + 0.30 x completeness (1.0).
+        "confidence": round(0.60 * _TIER_SCORE.get(dist.get("confidence_tier"), 0.3) + 0.30, 4),
         "notes": ["Unconstrained CPM on rf22_schedule.json (no resource leveling)."],
+        "provenance": {
+            "generated_by": "examples/outage/millbrook_u2/millbrook_u2_case.py",
+            "run_id": run_id,
+            "schedule_graph_version": "RF-22-BASELINE",
+            "monte_carlo_runs": None,
+        },
     }
 
 
@@ -368,6 +389,7 @@ class _DropPlaceholderScoreWarning(logging.Filter):
 
 @contextlib.contextmanager
 def _without_placeholder_score_warning():
+    """Context manager: silence Stage D's placeholder-score warning only."""
     logger = logging.getLogger(_STAGE_D_LOGGER)
     flt = _DropPlaceholderScoreWarning()
     logger.addFilter(flt)
@@ -383,6 +405,15 @@ def run_scenario(name: str, run_id: Optional[str] = None, *,
 
     Stage C (temporal chain) is off by default, as in the orchestrator; pass
     ``run_temporal_chain=True`` to score the chain.
+
+    Args:
+        name: A key of ``SCENARIO_SPECS``.
+        run_id: Run id; defaults to ``MILLBROOK-U2::<name>``.
+        run_temporal_chain: Score Stage C instead of the neutral stand-in.
+
+    Returns:
+        ``{"scenario", "run_id", "intake", "timeline", "temporal", "analogs",
+        "schedule", "options", "recommendation"}``, one artifact per stage.
     """
     spec = SCENARIO_SPECS[name]
     run_id = run_id or f"MILLBROOK-U2::{name}"

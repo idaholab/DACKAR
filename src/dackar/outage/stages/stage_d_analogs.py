@@ -1013,12 +1013,14 @@ class HistoricalAnalogRetriever:
         # on it.
         fallback_dict = self._fit_from_fallback(durations, qac)
         fallback_dict["reference_only"] = True
-        fallback_dict["estimate_basis"] = (
-            "fallback_policy" if self.fallback_policy is not None
-            and fallback_dict.get("distribution_type") not in ("point_prior", "unknown")
-            else "planned_duration" if fallback_dict.get("distribution_type") == "point_prior"
-            else "none"
-        )
+        dist_type = fallback_dict.get("distribution_type")
+        if dist_type == "point_prior":
+            basis = "planned_duration"
+        elif self.fallback_policy is not None and dist_type != "unknown":
+            basis = "fallback_policy"
+        else:
+            basis = "none"
+        fallback_dict["estimate_basis"] = basis
         return fallback_dict, True
 
     def _compute_confidence_tier(self, analogs: List[JsonDict], qac: Any) -> str:

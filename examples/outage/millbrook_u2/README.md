@@ -77,6 +77,11 @@ The zero-analog rule is tested by the AFW drain-valve scenario below.
 | `SNUBBER_SCOPE` | 2RCS-S-014A | T28 containment isolation valve test | DEFER, 3 analogs |
 | `AFW_DRAIN_VALVE` | 2AFW-V-033A (uncatalogued) | T56 CCW return to service | MONITOR, 0 analogs, no estimate shown (zero-analog rule) |
 
+The RF-22 schedule is the LOGOS 68-activity outage example, which has no
+snubber testing activity. The snubber scope expansion is therefore inserted
+after T28, the nearest containment-area test, and its parent testing is outside
+the modelled schedule.
+
 - **Stage B** uses the component's CR and WO history from the dataset.
 - **Stage D** gets the training-outage emergent jobs on components of the same
   component family and task family. As in `unexpected_act_workflow_1`, no

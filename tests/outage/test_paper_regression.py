@@ -63,15 +63,15 @@ TABLE_3 = {
     "SCENARIO_RCP_SEAL": dict(
         decision="ESCALATE", analogs=5, p80=54.0, tier="data_supported",
         emergence_type="regulatory_driven", regulatory=True,
-        criticality="critical", cp_drag=48.0),
+        criticality="critical", cp_drag=48.0, feasible_options=2),
     "SCENARIO_SNUBBER_EXT": dict(
         decision="DEFER", analogs=5, p80=9.5, tier="data_supported",
         emergence_type="scope_expansion", regulatory=False,
-        criticality="non_critical", cp_drag=0.0, remaining_float=28.0),
+        criticality="non_critical", cp_drag=0.0, remaining_float=28.0, feasible_options=5),
     "SCENARIO_UNKNOWN_COMPONENT": dict(
         decision="MONITOR", analogs=0, p80=None, tier="low_confidence",
         emergence_type="discovery", regulatory=False,
-        criticality="non_critical", cp_drag=0.0),
+        criticality="non_critical", cp_drag=0.0, feasible_options=4),
 }
 
 
@@ -92,13 +92,6 @@ class TestTable3:
         analogs = execution_results[scenario]["analogs"]["analogs"]
         assert len(analogs) == TABLE_3[scenario]["analogs"]
 
-    def test_p80(self, execution_results, scenario):
-        expected = TABLE_3[scenario]["p80"]
-        if expected is None:
-            pytest.skip("zero-analog case: see test_zero_analog_case_has_no_estimate")
-        dd = execution_results[scenario]["analogs"]["duration_distribution"]
-        assert dd["p80_hours"] == pytest.approx(expected)
-
     def test_confidence_tier(self, execution_results, scenario):
         dd = execution_results[scenario]["analogs"]["duration_distribution"]
         assert dd["confidence_tier"] == TABLE_3[scenario]["tier"]
@@ -114,6 +107,26 @@ class TestTable3:
         schedule = execution_results[scenario]["schedule"]
         assert schedule["float_analysis"]["criticality_label"] == TABLE_3[scenario]["criticality"]
         assert schedule["cp_impact"]["cp_drag_hours"] == pytest.approx(TABLE_3[scenario]["cp_drag"])
+
+
+# The zero-analog scenario has no p80 in Table 3; see
+# test_zero_analog_case_has_no_estimate.
+@pytest.mark.parametrize("scenario", [s for s in TABLE_3 if TABLE_3[s]["p80"] is not None])
+def test_p80(execution_results, scenario):
+    dd = execution_results[scenario]["analogs"]["duration_distribution"]
+    assert dd["p80_hours"] == pytest.approx(TABLE_3[scenario]["p80"])
+
+
+@pytest.mark.parametrize("scenario", list(TABLE_3))
+def test_feasible_option_count(execution_results, scenario):
+    # Fig. 3 counts the feasible insertion options (2 / 5 / 4).  The
+    # defer-within-the-outage option is newer than the paper and is counted
+    # separately: feasible whenever float remains and nothing blocks it.
+    options = execution_results[scenario]["options"]["options"]
+    paper_set = [o for o in options if o["option_type"] != "defer_within_outage"]
+    assert sum(1 for o in paper_set if o["feasible"]) == TABLE_3[scenario]["feasible_options"]
+    within = [o for o in options if o["option_type"] == "defer_within_outage"]
+    assert [o["feasible"] for o in within] == [scenario != "SCENARIO_RCP_SEAL"]
 
 
 def test_snubber_float_remaining_after_insertion(execution_results):
