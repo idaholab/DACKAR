@@ -220,7 +220,45 @@
           "maximum": 1,
           "description": "Fraction of the sample classified as disruption-driven; present when p80/p90 are mixture percentiles."
         },
-        "fitting_notes": { "type": ["string", "null"] }
+        "fitting_notes": { "type": ["string", "null"] },
+        "reference_only": {
+          "type": "boolean",
+          "description": "True when no similar past jobs were found (zero-analog rule, D.5): the p-values are a reference estimate (fallback policy or planned duration), not evidence. Stage G withholds them on MONITOR and labels them reference-only on ESCALATE."
+        },
+        "estimate_basis": {
+          "type": "string",
+          "enum": ["fallback_policy", "planned_duration", "none"],
+          "description": "Source of a reference-only estimate."
+        },
+        "sampling_distribution": {
+          "type": "object",
+          "description": "Duration distribution for Stage E's Monte Carlo and an injected schedule engine, in the scheduler's JSON form (dackar.outage.schedule_engine). empirical (>= empirical_min_samples analogs), three_point P10/P50/P90 (>= three_point_min_samples), otherwise rebuilt from the reported percentiles (lognormal through P50/P80, or a point).",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "enum": ["empirical", "three_point", "lognormal"] },
+            "values": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "weights": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "low": { "type": "number", "minimum": 0 },
+            "mid": { "type": "number", "minimum": 0 },
+            "high": { "type": "number", "minimum": 0 },
+            "probabilities": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
+            "median": { "type": "number", "exclusiveMinimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p50": { "type": "number", "exclusiveMinimum": 0 },
+            "p80": { "type": "number", "exclusiveMinimum": 0 },
+            "source": { "type": "string" },
+            "n_observations": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "empirical" } } },
+              "then": { "required": ["values"], "properties": { "values": { "minItems": 1 } } } },
+            { "if": { "properties": { "type": { "const": "three_point" } } },
+              "then": { "required": ["low", "mid", "high"] } },
+            { "if": { "properties": { "type": { "const": "lognormal" } } },
+              "then": { "anyOf": [ { "required": ["p50", "p80"] }, { "required": ["median", "sigma"] } ] } }
+          ]
+        }
       }
     },
 

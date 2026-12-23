@@ -54,6 +54,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from dackar.outage import schedule_engine as _engine
+
 LOGGER = logging.getLogger(__name__)
 
 JsonDict = Dict[str, Any]
@@ -274,6 +276,17 @@ class HistoricalAnalogConfig:
     """P90/P50 multiplier for the single-analog and planned-duration priors
     (≈ a 50% P90 overrun allowance). See prior_p80_inflation."""
 
+    empirical_min_samples: int = 10
+    """Analog count from which ``sampling_distribution`` is the weighted past
+    durations themselves (``empirical``).  Starting value, to be calibrated
+    on plant data."""
+
+    three_point_min_samples: int = 3
+    """Analog count from which ``sampling_distribution`` is a three-point
+    P10 / P50 / P90 with Swanson's 0.3 / 0.4 / 0.3 weights.  Below it the
+    sampling distribution is rebuilt from the reported percentiles and its
+    ``source`` says so."""
+
     lexical_weight: float = 0.20
     """Weight for the lexical (BM25 / token-overlap) similarity component.
     Passed to SimilarityAggregator at retriever construction time."""
@@ -452,6 +465,9 @@ class HistoricalAnalogRetriever:
         # Pass 1 cleans noise; Pass 2 structures the remaining signal.
         analogs, outliers_removed = self._remove_duration_outliers(analogs, qac)
         distribution, fallback_used = self._fit_duration_distribution(analogs, qac)
+        sampling = self._sampling_distribution(analogs, distribution)
+        if sampling is not None:
+            distribution["sampling_distribution"] = sampling
         confidence_tier = self._compute_confidence_tier(analogs, qac)
         # Override the fitter's internal tier with the authoritative value from
         # _compute_confidence_tier(), which uses ConfidenceEstimator (similarity-
@@ -937,6 +953,43 @@ class HistoricalAnalogRetriever:
         ]
         return result, outliers_removed
 
+    def _sampling_distribution(
+        self, analogs: List[JsonDict], distribution: JsonDict
+    ) -> Optional[JsonDict]:
+        """Duration distribution for Stage E's Monte Carlo (and a schedule engine).
+
+        Chosen by how many similar past jobs have an actual duration:
+        ``empirical_min_samples`` or more → the weighted durations
+        themselves; ``three_point_min_samples`` or more → P10 / P50 / P90 at
+        0.3 / 0.4 / 0.3, using the reported P50 and P90 (so the sampled P50
+        and P90 match what is shown; the three-point is discrete, so its
+        sampled P80 is the reported P90) and the weighted P10; fewer → rebuilt
+        from the
+        reported percentiles,
+        with ``source`` naming the basis (single analog, planned duration or
+        fallback policy).  ``None`` when the duration is unknown.
+
+        Written in the scheduler's JSON form (see
+        :mod:`dackar.outage.schedule_engine`), so it passes through Stage E to
+        an injected engine unchanged instead of being refitted as a lognormal.
+        """
+        rows = [a for a in analogs if a.get("actual_duration_hours") is not None]
+        sampling = _engine.sampling_distribution_from_analogs(
+            [a["actual_duration_hours"] for a in rows],
+            [a.get("relevance_weight", 1.0) for a in rows],
+            empirical_min=self.config.empirical_min_samples,
+            three_point_min=self.config.three_point_min_samples,
+            # The three-point matches the percentiles reported below it.
+            p50=distribution.get("p50_hours"),
+            p90=distribution.get("p90_hours"),
+        )
+        if sampling is not None:
+            return sampling
+        basis = distribution.get("estimate_basis") or distribution.get("distribution_type")
+        return _engine.sampling_distribution_from_percentiles(
+            distribution, source=f"stage_d_percentiles:{basis or 'unknown'}"
+        )
+
     def _fit_duration_distribution(
         self, analogs: List[JsonDict], qac: Any
     ) -> Tuple[JsonDict, bool]:
@@ -1006,7 +1059,19 @@ class HistoricalAnalogRetriever:
             }, True
 
         # ── Fallback path (zero analogs) ──────────────────────────────────────
+        # Zero-analog rule (D.5): with no similar past jobs the estimate is not
+        # evidence.  It is kept so Stage E can still size the schedule impact,
+        # but it is labelled reference-only; Stage G withholds it (MONITOR) or
+        # shows it as reference only (ESCALATE), and never PROCEEDs or DEFERs
+        # on it.
         fallback_dict = self._fit_from_fallback(durations, qac)
+        fallback_dict["reference_only"] = True
+        fallback_dict["estimate_basis"] = (
+            "fallback_policy" if self.fallback_policy is not None
+            and fallback_dict.get("distribution_type") not in ("point_prior", "unknown")
+            else "planned_duration" if fallback_dict.get("distribution_type") == "point_prior"
+            else "none"
+        )
         return fallback_dict, True
 
     def _compute_confidence_tier(self, analogs: List[JsonDict], qac: Any) -> str:

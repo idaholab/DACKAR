@@ -70,6 +70,25 @@
         "proposed_finish": {
           "type": ["string", "null"],
           "format": "date-time"
+        },
+        "earliest_start_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "When the job can first start, in hours from the plan start: its actual start if work has begun, otherwise its detection time (0 when found before the outage). Sent to the schedule engine, which holds the job until then. Null when neither time is known."
+        },
+        "schedule_basis": {
+          "type": "string",
+          "enum": ["resource_constrained", "critical_path"],
+          "description": "Schedule the insertion point was chosen on: the schedule engine's planned resource-constrained schedule when the engine provides one, otherwise the critical-path schedule."
+        },
+        "planned_finish_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Planned finish without the job on the schedule named by schedule_basis, in hours from the plan start."
+        },
+        "starts_after_planned_finish": {
+          "type": "boolean",
+          "description": "True when the job can only start at or after the planned finish (planned_finish_hours: the engine's planned resource-constrained finish when schedule_basis is resource_constrained, otherwise the baseline critical-path length). It is then inserted after the plan's last task, not after the task running when it was found."
         }
       }
     },
@@ -97,10 +116,62 @@
           "enum": ["data_supported", "sme_informed", "low_confidence"],
           "description": "data_supported: based on ≥5 historical analogs with good similarity. sme_informed: based on fewer analogs or SME-adjusted estimate. low_confidence: fallback population or no analog data available."
         },
+        "sampled_percentiles": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "P50 / P80 / P90 (hours) that the sampled distribution actually produces, computed exactly. Null when nothing was sampled.",
+          "properties": {
+            "p50": { "type": "number", "minimum": 0 },
+            "p80": { "type": "number", "minimum": 0 },
+            "p90": { "type": "number", "minimum": 0 }
+          }
+        },
+        "sampled_percentiles_differ": {
+          "type": "boolean",
+          "description": "True when a sampled percentile differs from Stage D's reported one by more than 5% (and 0.1 h): for example a three-point (3 to 9 similar jobs), whose sampled P80 equals its P90, or the weighted past durations (10 or more), whose percentiles sit below Stage D's plotting positions. A note gives the figures; the schedule impact follows the sampled distribution."
+        },
+        "sampling_distribution": {
+          "type": ["object", "null"],
+          "description": "Duration distribution actually sampled for the emergent job, in the scheduler's JSON form: the one sent to the schedule engine, or the one the CPM Monte Carlo drew from (Stage D's sampling_distribution or one rebuilt from its percentiles; with duration_sampling='lognormal_fit' a lognormal fit, source 'stage_e_lognormal_fit:<basis>'). Null when nothing was sampled (3-scenario proxy, or unknown duration).",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "enum": ["empirical", "three_point", "lognormal"] },
+            "values": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "weights": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "low": { "type": "number", "minimum": 0 },
+            "mid": { "type": "number", "minimum": 0 },
+            "high": { "type": "number", "minimum": 0 },
+            "probabilities": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
+            "median": { "type": "number", "exclusiveMinimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p50": { "type": "number", "exclusiveMinimum": 0 },
+            "p80": { "type": "number", "exclusiveMinimum": 0 },
+            "source": { "type": "string" },
+            "n_observations": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "empirical" } } },
+              "then": { "required": ["values"], "properties": { "values": { "minItems": 1 } } } },
+            { "if": { "properties": { "type": { "const": "three_point" } } },
+              "then": { "required": ["low", "mid", "high"] } },
+            { "if": { "properties": { "type": { "const": "lognormal" } } },
+              "then": { "anyOf": [ { "required": ["p50", "p80"] }, { "required": ["median", "sigma"] } ] } }
+          ]
+        },
         "sample_size": {
           "type": ["integer", "null"],
           "minimum": 0,
           "description": "Number of historical analogs used to fit the distribution."
+        },
+        "reference_only": {
+          "type": "boolean",
+          "description": "Copied from Stage D: no similar past jobs are behind the estimate (zero-analog rule), so the impact is indicative."
+        },
+        "estimate_basis": {
+          "type": ["string", "null"],
+          "enum": ["fallback_policy", "planned_duration", "none", null],
+          "description": "Source of a reference-only estimate (from Stage D); null otherwise."
         }
       }
     },
@@ -130,14 +201,24 @@
           "type": ["number", "null"],
           "description": "Remaining float after insertion (degraded-stub spelling)."
         },
+        "earliest_start_wait_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Present when the critical-path network would start the job before it can start (insertion_point.earliest_start_hours): the hours it waits after its predecessor finishes. Both available_float_before and remaining_float_after are already reduced by it."
+        },
         "is_critical_path_impact": {
           "type": "boolean",
-          "description": "True if inserting this activity at p50 duration would consume all available float and extend the critical path."
+          "description": "True if inserting this activity at p50 duration would consume all available float and extend the critical path. Also true when a schedule engine raises the label to critical or unknown."
         },
         "criticality_label": {
           "type": "string",
           "enum": ["critical", "near_critical", "non_critical", "unknown"],
-          "description": "critical: activity is on or will force the critical path. near_critical: less than 8 hours of float remaining after insertion. non_critical: sufficient float available. unknown: schedule unavailable (degraded stub)."
+          "description": "critical: activity is on or will force the critical path. near_critical: less than 8 hours of float remaining after insertion, or (resource_constrained basis) only the P90 moves or the P80 / P90 is not reached because samples were incomplete. non_critical: sufficient float available. unknown: the schedule was unavailable (degraded stub), or the schedule engine's P50 was not reached because samples were incomplete, so no finish could be estimated (is_critical_path_impact is then true, failing closed)."
+        },
+        "criticality_basis": {
+          "type": "string",
+          "enum": ["cpm_float", "resource_constrained"],
+          "description": "cpm_float: label from critical-path float. resource_constrained: raised by a schedule engine because the resource-constrained finish moves or is not reached (P50 moves → critical; P50 not reached → unknown; only P90 moves, or P80 / P90 not reached → near_critical)."
         }
       }
     },
@@ -168,13 +249,40 @@
         },
         "cp_impact_unavailable_reason": {
           "type": ["string", "null"],
-          "description": "Why CP impact is unavailable, e.g. 'duration_distribution_unknown'."
+          "enum": ["duration_distribution_unknown", "resource_constrained_samples_incomplete", null],
+          "description": "Why CP impact is unavailable: duration_distribution_unknown (no duration to sample, the Monte Carlo was skipped) or resource_constrained_samples_incomplete (the schedule engine's incomplete samples reach the P50)."
+        },
+        "method": {
+          "type": "string",
+          "enum": ["resource_constrained_monte_carlo", "cpm_monte_carlo", "cpm_3scenario"],
+          "description": "How cp_impact was computed: an injected schedule engine (resource-constrained), or Stage E's unconstrained CPM Monte Carlo / 3-scenario proxy."
+        },
+        "cpm_baseline_cp_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Unconstrained critical-path length of the plan; reported when baseline_cp_hours is the resource-constrained finish."
+        },
+        "planned_new_cp_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Resource-constrained finish with the job at its planned (single-value) duration."
+        },
+        "n_incomplete_samples": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Resource-constrained samples that could not finish every activity (counted as not finished)."
+        },
+        "probability_of_meeting_baseline": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Fraction of samples finishing by the resource-constrained baseline finish."
         },
         "cp_sensitivity_score": {
           "type": ["number", "null"],
           "minimum": 0,
           "maximum": 1,
-          "description": "Point-biserial correlation between this activity's criticality status and project finish time, from Monte Carlo simulation. Values near 1.0 indicate this activity most reliably predicts delays when critical."
+          "description": "Criticality index of the emergent activity: fraction of Monte Carlo samples in which it is on the critical path (CPM methods), or fraction of the completed samples in which it is on the resource-constrained critical chain (resource_constrained_monte_carlo; samples that could not finish are left out)."
         },
         "p80_cp_hours": {
           "type": ["number", "null"],
@@ -236,7 +344,17 @@
             "type": "boolean",
             "description": "True if the displaced task has a TS, NRC, or CAP constraint that limits how long it can be deferred."
           },
-          "regulatory_constraint_note": { "type": ["string", "null"] }
+          "regulatory_constraint_note": { "type": ["string", "null"] },
+          "criticality_label": {
+            "type": "string",
+            "enum": ["critical", "near_critical", "non_critical"],
+            "description": "From the task's total float after the insertion, with the thresholds used for the emergent job's own label."
+          },
+          "discipline": {
+            "type": ["string", "null"],
+            "enum": ["mechanical", "electrical", "I&C", "civil", "nuclear", "operations", "other", null],
+            "description": "Work discipline of the task's largest crew whose skill maps to the intake vocabulary; null when none maps."
+          }
         }
       }
     },
@@ -293,7 +411,24 @@
         "generated_by": { "type": "string" },
         "run_id": { "type": "string" },
         "schedule_graph_version": { "type": ["string", "null"] },
-        "monte_carlo_runs": { "type": ["integer", "null"] }
+        "monte_carlo_runs": {
+          "type": ["integer", "null"],
+          "description": "Samples actually run: the schedule engine's count when it was used, 3 for the 3-scenario proxy, 0 when nothing was sampled."
+        },
+        "random_seed": { "type": ["integer", "null"] },
+        "schedule_engine": {
+          "type": ["string", "null"],
+          "description": "Name of the schedule engine that produced cp_impact; null when it was not used."
+        },
+        "schedule_engine_status": {
+          "type": "string",
+          "enum": ["used", "failed", "not_configured", "disabled", "skipped_unknown_duration"],
+          "description": "used: cp_impact is from the engine. failed: the engine raised or its response was unusable, so cp_impact is from the CPM calculation (see schedule_engine_error and notes). not_configured: no engine was given. disabled: use_schedule_engine is False. skipped_unknown_duration: no duration estimate to send."
+        },
+        "schedule_engine_error": {
+          "type": ["string", "null"],
+          "description": "Why the engine failed, when schedule_engine_status is failed."
+        }
       }
     }
   }

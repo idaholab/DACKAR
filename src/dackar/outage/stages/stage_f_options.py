@@ -346,8 +346,18 @@ class InsertionOptionGenerator:
                         float(option.get("confidence") or 0.0), _CP_UNAVAILABLE_CONFIDENCE_CAP
                     )
                     note = (" Critical-path impact could not be computed "
-                            "(unknown duration); schedule risk is unquantified.")
+                            f"({_policy.cp_unavailable_cause(schedule_impact_assessment)}); "
+                            "schedule risk is unquantified.")
                     option["rationale"] = (option.get("rationale") or "") + note
+
+        # Zero-analog rule: with no similar past jobs Stage D's estimate is
+        # reference only, so every option's impact and cost derived from it is
+        # indicative.  Flag each option and state it as an assumption (scores
+        # are unchanged: the low-confidence tier already lowers them).
+        reference_note = _reference_only_assumption(
+            historical_analogs, schedule_impact_assessment
+        )
+        _label_reference_only(candidates, reference_note)
 
         # Score and rank (cost normalisation uses all candidates)
         max_cost = max(
@@ -395,6 +405,7 @@ class InsertionOptionGenerator:
                 fallback, schedule_impact_assessment, historical_analogs, causal_posture,
                 max_cost=max_cost,
             )
+            _label_reference_only([fallback], reference_note)
             options = [fallback]
 
         # PR#78 [7] (Change 2b): under fail-closed the recommendation must be a
@@ -1314,6 +1325,43 @@ def _compute_cost_estimate(
         "total_cost_usd": total,
         "cost_basis": "parametric",
     }
+
+
+
+def _reference_only_assumption(
+    historical_analogs: JsonDict, schedule_impact: JsonDict
+) -> Optional[str]:
+    """The assumption added to every option when the duration estimate is
+    reference only (Stage D found no similar past jobs), else ``None``."""
+    dist = historical_analogs.get("duration_distribution") or {}
+    stage_e = schedule_impact.get("duration_estimate") or {}
+    if not (dist.get("reference_only") or stage_e.get("reference_only")):
+        return None
+    if dist.get("p50_hours") is None and stage_e.get("p50_hours") is None:
+        # No estimate at all: nothing was sized from one.  The
+        # cp_impact_unavailable note on each option covers this case.
+        return None
+    basis = _policy.ESTIMATE_BASIS_TEXT.get(
+        dist.get("estimate_basis") or stage_e.get("estimate_basis") or ""
+    )
+    return (
+        "Duration, schedule impact and cost are sized from a reference-only "
+        "estimate (no similar past jobs"
+        + (f"; based on {basis}" if basis else "")
+        + "); treat them as indicative."
+    )
+
+
+def _label_reference_only(options: List[JsonDict], note: Optional[str]) -> None:
+    """Flag ``options`` as resting on a reference-only estimate (in place)."""
+    if not note:
+        return
+    for option in options:
+        option["duration_reference_only"] = True
+        assumptions = list(option.get("assumptions") or [])
+        if note not in assumptions:
+            assumptions.append(note)
+        option["assumptions"] = assumptions
 
 
 def _make_option(
