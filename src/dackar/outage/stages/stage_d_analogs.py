@@ -1005,8 +1005,23 @@ class HistoricalAnalogRetriever:
                 "sample_size": 1,
             }, True
 
-        # ── Fallback path (zero analogs) ──────────────────────────────────────
+        # ── Fallback path (no analog with a recorded duration) ────────────────
+        # Zero-analog rule: with no similar past job that has a recorded
+        # duration (none found, or none with actual_duration_hours) the
+        # estimate is not evidence.  It is kept so Stage E can still size the schedule impact,
+        # but it is labelled reference-only; Stage G withholds it (MONITOR) or
+        # shows it as reference only (ESCALATE), and never PROCEEDs or DEFERs
+        # on it.
         fallback_dict = self._fit_from_fallback(durations, qac)
+        fallback_dict["reference_only"] = True
+        dist_type = fallback_dict.get("distribution_type")
+        if dist_type == "point_prior":
+            basis = "planned_duration"
+        elif self.fallback_policy is not None and dist_type != "unknown":
+            basis = "fallback_policy"
+        else:
+            basis = "none"
+        fallback_dict["estimate_basis"] = basis
         return fallback_dict, True
 
     def _compute_confidence_tier(self, analogs: List[JsonDict], qac: Any) -> str:

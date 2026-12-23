@@ -78,7 +78,8 @@ causal_score = (n_outages_with_degradation_cr / n_training_outages)
              × criticality_weight
 ```
 **Key output fields (per component):**
-- `causal_score` — [0, 2]; ≥ 1.5 → DATA-SUPPORTED, ≥ 0.5 → SME-INFORMED
+- `causal_score` — [0, 2]; ≥ 1.5 → DATA-SUPPORTED, ≥ 0.5 → SME-INFORMED, above 0 → MONITOR
+  (an escalating trend also gives SME-INFORMED; see the tier table below)
 - `n_training_outages`, `n_outages_with_degradation_cr`, `n_outages_with_emergent_activity`
 - `criticality_weight` — 2.0 if `safety_related` else 1.0
 
@@ -106,9 +107,10 @@ causal_score = (n_outages_with_degradation_cr / n_training_outages)
 | Tier | Trigger | Recommended action |
 |---|---|---|
 | **DATA-SUPPORTED** | causal_score ≥ 1.5 (emergent history + degradation evidence) | Pre-order parts; allocate contingency crew to pool |
-| **SME-INFORMED** | 0.5 ≤ causal_score < 1.5 (degradation history, no prior emergent) | Stage spare components; SME walkdown inspection on day 1 |
-| **WATCH** | Escalating trend only; no emergent precedent | Monitor closely; inspector attention required at system opening |
-| **— (not flagged)** | causal_score < 0.5, no escalation signal | No action required |
+| **SME-INFORMED** | 0.5 ≤ causal_score < 1.5, or an escalating trend (with or without prior emergent work) | Stage spare components; SME walkdown inspection on day 1 |
+| **MONITOR** | 0 < causal_score < 0.5 (e.g. a single prior emergent event), no escalating trend | Keep on the risk register; too weak to justify pre-staging |
+| **WATCH** | causal_score = 0 and a moderate trend | Monitor closely; inspector attention required at system opening |
+| **— (not flagged)** | causal_score = 0, no trend signal | No action required |
 
 ---
 

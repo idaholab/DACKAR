@@ -109,6 +109,113 @@ def _parse_dt(iso_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
+NOT_ASSESSED = "not_assessed"
+"""Causal posture of a chain built without running Stage C."""
+
+
+def parse_activity_interval(
+    emergent_activity: JsonDict,
+) -> Tuple[Tuple[Optional[str], Optional[str]], bool]:
+    """Extract the temporal interval of the emergent activity.
+
+    Priority for start: actual_start > detection_timestamp > planned_start.
+    Priority for end: actual_finish > planned_finish > (start + planned_duration).
+
+    Args:
+        emergent_activity: The intake record.
+
+    Returns:
+        ``((start_iso, end_iso), is_point_event)``.  ``is_point_event`` is
+        True when only a start is known (no planned duration or finish), so
+        the interval collapses to a point for Allen relation purposes.
+    """
+    start_iso: Optional[str] = (
+        emergent_activity.get("actual_start")
+        or emergent_activity.get("detection_timestamp")
+        or emergent_activity.get("planned_start")
+    )
+    end_iso: Optional[str] = (
+        emergent_activity.get("actual_finish")
+        or emergent_activity.get("planned_finish")
+    )
+
+    # Try to derive end from planned duration before deciding on is_point.
+    # is_point_event=True only when truly no duration information is available.
+    if not end_iso and start_iso:
+        planned_hours = emergent_activity.get("planned_duration_hours")
+        if planned_hours:
+            try:
+                dt_start = _parse_dt(start_iso)
+                if dt_start is not None:
+                    end_iso = (
+                        dt_start + timedelta(hours=float(planned_hours))
+                    ).isoformat()
+            except (ValueError, TypeError):
+                pass
+
+    # Collapse to point only if still no end can be determined
+    is_point = not end_iso
+    if not end_iso:
+        end_iso = start_iso
+
+    return (start_iso, end_iso), is_point
+
+
+def not_assessed_chain(
+    emergent_activity: JsonDict,
+    component_event_timeline: JsonDict,
+    run_context: JsonDict,
+) -> JsonDict:
+    """TemporalEventChain for a run with Stage C switched off.
+
+    Stage C is off by default (causal attribution
+    from CR/WO timing is not reliable enough on plant data).  This stand-in
+    has no chain links and posture ``not_assessed``, which Stage F treats as
+    neutral, so the stage cannot influence the recommendation.
+
+    Args:
+        emergent_activity: The intake record; its activity id and interval
+            are copied into the chain.
+        component_event_timeline: Stage B's timeline; only the component id
+            is read.
+        run_context: Must contain ``run_id``; ``started_at`` sets
+            ``generated_at``.
+
+    Returns:
+        A TemporalEventChain with no links, posture ``not_assessed`` and
+        ``provenance.stage_c_enabled`` False.
+    """
+    run_id: str = run_context["run_id"]
+    (start, end), is_point = parse_activity_interval(emergent_activity)
+    return {
+        "activity_id": emergent_activity["activity_id"],
+        "run_id": run_id,
+        "generated_at": run_context.get("started_at", ""),
+        "component_id": component_event_timeline.get("component_id", ""),
+        "emergent_activity_interval": {
+            "start": start,
+            "end": end,
+            "is_point_event": is_point,
+        },
+        "chain_links": [],
+        "summary": {
+            "chain_length": 0,
+            "strongest_link_id": None,
+            "strongest_allen_relation": None,
+            "max_relation_score": 0.0,
+            "has_temporal_contradiction": False,
+            "causal_posture": NOT_ASSESSED,
+        },
+        "provenance": {
+            "generated_by": "not_assessed_chain",
+            "run_id": run_id,
+            "scorer_version": None,
+            "epsilon_hours": None,
+            "stage_c_enabled": False,
+        },
+    }
+
+
 @dataclass
 class TemporalChainConfig:
     """Configuration for Stage C."""
@@ -244,47 +351,8 @@ class TemporalChainScorer:
     def _parse_activity_interval(
         self, emergent_activity: JsonDict
     ) -> Tuple[Tuple[Optional[str], Optional[str]], bool]:
-        """Extract the temporal interval of the emergent activity.
-
-        Returns ((start_iso, end_iso), is_point_event).
-
-        is_point_event=True when only a detection timestamp is known (no
-        planned duration or actual start/finish), indicating the interval
-        collapses to a point for Allen relation purposes.
-
-        Priority for start: actual_start > detection_timestamp > planned_start.
-        Priority for end: actual_finish > planned_finish > (start + planned_duration).
-        """
-        start_iso: Optional[str] = (
-            emergent_activity.get("actual_start")
-            or emergent_activity.get("detection_timestamp")
-            or emergent_activity.get("planned_start")
-        )
-        end_iso: Optional[str] = (
-            emergent_activity.get("actual_finish")
-            or emergent_activity.get("planned_finish")
-        )
-
-        # Try to derive end from planned duration before deciding on is_point.
-        # is_point_event=True only when truly no duration information is available.
-        if not end_iso and start_iso:
-            planned_hours = emergent_activity.get("planned_duration_hours")
-            if planned_hours:
-                try:
-                    dt_start = _parse_dt(start_iso)
-                    if dt_start is not None:
-                        end_iso = (
-                            dt_start + timedelta(hours=float(planned_hours))
-                        ).isoformat()
-                except (ValueError, TypeError):
-                    pass
-
-        # Collapse to point only if still no end can be determined
-        is_point = not end_iso
-        if not end_iso:
-            end_iso = start_iso
-
-        return (start_iso, end_iso), is_point
+        """Extract the temporal interval; see :func:`parse_activity_interval`."""
+        return parse_activity_interval(emergent_activity)
 
     def _score_event_link(
         self,

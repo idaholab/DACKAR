@@ -7,8 +7,9 @@ Responsibilities:
     3. Run the NER pipeline to extract component, system, action, failure-mode,
        tag-ID, WO-reference, and CR-reference entities.
     4. Resolve extracted entity mentions to canonical component / system IDs.
-    5. Classify the emergence type (truly_unplanned, scope_expansion,
-       regulatory_driven, schedule_optimization).
+    5. Classify the emergence type (discovery, scope_expansion,
+       regulatory_driven, schedule_optimization).  The former name
+       truly_unplanned is accepted as an alias of discovery.
     6. Detect regulatory constraints (TS surveillance, NRC commitment, CAP
        commitment, hold points, ALARA).
     7. Compute data quality score and unknown abbreviation rate.
@@ -119,7 +120,47 @@ _SCHEDULE_OPT_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Emergence type: truly_unplanned — degradation / failure language
+# Emergence types.  ``discovery`` is the paper's DISCOVERY category; it
+# replaces the former name ``truly_unplanned``, which is still accepted.
+EMERGENCE_TYPES = (
+    "discovery",
+    "scope_expansion",
+    "regulatory_driven",
+    "schedule_optimization",
+    "unknown",
+)
+_EMERGENCE_TYPE_ALIASES = {
+    "truly_unplanned": "discovery",
+    # The paper's short labels for the last two categories.
+    "regulatory": "regulatory_driven",
+    "optimization": "schedule_optimization",
+}
+
+
+def normalize_emergence_type(value: Any) -> Optional[str]:
+    """Return the canonical emergence type for ``value``, or None.
+
+    Case-insensitive; spaces and hyphens read as underscores, so the paper's
+    labels (``DISCOVERY``, ``SCOPE EXPANSION``, ``REGULATORY``,
+    ``OPTIMIZATION``) are accepted, and the former name ``truly_unplanned``
+    maps to ``discovery``.
+
+    Args:
+        value: An emergence type from a source record, in any case.
+
+    Returns:
+        One of ``EMERGENCE_TYPES``, or None for an empty or unrecognized value.
+    """
+    if value is None:
+        return None
+    key = re.sub(r"[\s\-]+", "_", str(value).strip().lower())
+    if not key:
+        return None
+    key = _EMERGENCE_TYPE_ALIASES.get(key, key)
+    return key if key in EMERGENCE_TYPES else None
+
+
+# Emergence type: discovery — degradation / failure language
 _DEGRADATION_KEYWORDS_RE = re.compile(
     r"\b(leak(ing)?|failure|failed|failing|damage[d]?|degraded|degradation"
     r"|broken|inoperable|inoperability|abnormal|emergency|corrective"
@@ -906,8 +947,12 @@ class ActivityIntakeProcessor:
             2. scope_expansion    — scope-language keywords AND an existing WO
                                     is referenced (expanding known work).
             3. schedule_optimization — schedule-change language, no failure terms.
-            4. truly_unplanned    — default; degradation / failure language, or
+            4. discovery          — default; degradation / failure language, or
                                     no other rule matched.
+
+        An explicit ``emergence_type`` on the intake record is normalized with
+        normalize_emergence_type (case, spaces and the truly_unplanned alias);
+        an unrecognized value is ignored and the rules above classify instead.
 
         Args:
             text: the expanded (abbreviation-resolved) description; regulatory
@@ -922,8 +967,17 @@ class ActivityIntakeProcessor:
 
         # Check for explicit emergence type in the intake record (highest trust)
         explicit = emergent_activity.get("emergence_type")
-        if explicit and explicit not in {"unknown", ""}:
-            return explicit, 1.0, "explicitly provided in intake record"
+        normalized = normalize_emergence_type(explicit)
+        if normalized and normalized != "unknown":
+            rationale = "explicitly provided in intake record"
+            if explicit != normalized:
+                rationale += f" as {explicit!r}"
+            return normalized, 1.0, rationale
+        if explicit and normalized is None:
+            LOGGER.warning(
+                "Stage A: unrecognized emergence_type %r in intake record; "
+                "classifying from the description instead.", explicit,
+            )
 
         # ── Rule 1: regulatory_driven ─────────────────────────────────────────
         # Acronyms match case-sensitively on raw text ('CAP' the acronym, not the
@@ -981,19 +1035,19 @@ class ActivityIntakeProcessor:
                 f"schedule-optimization language '{sched_match.group()}' without failure terms",
             )
 
-        # ── Rule 4: truly_unplanned (default) ────────────────────────────────
+        # ── Rule 4: discovery (default) ──────────────────────────────────────
         if degrad_match:
             return (
-                "truly_unplanned",
+                "discovery",
                 0.80,
                 f"degradation/failure keyword '{degrad_match.group()}' detected",
             )
 
-        # Default: insufficient signal → truly_unplanned with low confidence
+        # Default: insufficient signal → discovery with low confidence
         return (
-            "truly_unplanned",
+            "discovery",
             0.45,
-            "no strong classification signal; defaulting to truly_unplanned",
+            "no strong classification signal; defaulting to discovery",
         )
 
     def _extract_execution_mode_flags(self, text: str) -> JsonDict:

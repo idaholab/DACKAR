@@ -429,6 +429,14 @@ class OutageOrchestratorConfig:
     run_label: Optional[str] = None
     """Optional human-readable label appended to the run_id for traceability."""
 
+    run_temporal_chain: bool = False
+    """Run Stage C (temporal event chain).  Off by default:
+    causal attribution from CR/WO timing is not reliable enough
+    on plant data.  When False the orchestrator does not call the injected
+    ``temporal_chain_scorer`` and passes downstream an empty chain with
+    ``causal_posture = "not_assessed"``, which Stage F scores as neutral.
+    A pre-computed ``temporal_event_chain`` passed to ``run()`` is always used."""
+
     unknown_abbreviation_rate_warning: float = 0.25
     """Orchestrator-level analyst-review gate. If a stage reports an
     unknown_abbreviation_rate above this value, the orchestrator forces

@@ -83,13 +83,21 @@ def escalation_reason(
     cp_drag_hours: Optional[float] = None,
     cp_escalate_threshold_hours: Optional[float] = None,
     no_options: bool = False,
+    zero_analogs: bool = False,
 ) -> str:
     """Return a machine code naming WHY a decision escalated.
 
     Checked in the same priority order the decision uses, so the executive
     summary can state the actual cause instead of always blaming CP drag:
         no_options | regulatory_constraint | lco_clock_<status> |
-        cp_impact_unavailable | cp_drag_threshold | escalate_option | unknown
+        cp_impact_unavailable | no_analogs | escalate_option |
+        cp_drag_threshold | unknown
+
+    ``zero_analogs`` marks the zero-analog rule: no similar past job
+    with a recorded duration, for work that is on or near the critical path,
+    whose criticality is unknown, or with a running LCO clock.  A running
+    clock (any status, including 'normal') is named as the reason, since it
+    is why the work cannot simply be watched.
     """
     if no_options:
         return "no_options"
@@ -101,6 +109,10 @@ def escalation_reason(
     cp = (schedule_impact or {}).get("cp_impact") or {}
     if cp.get("cp_impact_unavailable"):
         return "cp_impact_unavailable"
+    if zero_analogs and status in LCO_ACTIVE_STATUSES:
+        return f"lco_clock_{status}"
+    if zero_analogs:
+        return "no_analogs"
     if option_type == "escalate_to_management":
         return "escalate_option"
     if (
@@ -124,6 +136,10 @@ ESCALATION_REASON_TEXT: Mapping[str, str] = {
         "critical-path impact could not be computed (unknown duration); schedule "
         "risk is unquantified"
     ),
+    "no_analogs": (
+        "the duration cannot be estimated from similar past jobs, and the work "
+        "is not clearly off the critical path"
+    ),
     "cp_drag_threshold": "critical-path drag exceeds the auto-escalation threshold",
     "escalate_option": "the recommended option is an explicit escalation",
     "unknown": "management review is required",
@@ -134,5 +150,8 @@ def escalation_reason_text(reason: str, lco_status_value: str = "") -> str:
     """Map an escalation_reason code to a human-readable clause."""
     if reason.startswith("lco_clock_"):
         status = reason[len("lco_clock_"):]
+        if status not in LCO_FAIL_CLOSED_STATUSES:
+            return (f"an LCO action-level clock is running ('{status}'), so the work "
+                    "cannot simply be watched while it runs")
         return f"the LCO action-level clock is '{status}' and requires licensing review"
     return ESCALATION_REASON_TEXT.get(reason, ESCALATION_REASON_TEXT["unknown"])
