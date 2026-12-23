@@ -660,7 +660,7 @@ def _run_stage_e(
 # ============================================================================
 
 # The PHM paper's published percentiles were computed with the Hazen plotting
-# position; Stage D now defaults to Weibull (D.4).  This demo reproduces the
+# position; Stage D now defaults to Weibull.  This demo reproduces the
 # paper, so it keeps Hazen unless the caller asks otherwise.
 PAPER_QUANTILE_METHOD = "hazen"
 

@@ -1,4 +1,4 @@
-"""Tests for the analog-retrieval changes: Weibull quantiles (D.4), BM25 (D.1),
+"""Tests for the analog-retrieval changes: Weibull quantiles, BM25,
 the Stage D builder over history records, and the forecast backtest.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _case(aid, text, **kw):
 
 
 # ===========================================================================
-# D.4 — weighted plotting positions
+# Weighted plotting positions
 # ===========================================================================
 
 class TestWeightedPercentile:
@@ -94,7 +94,7 @@ class TestWeightedPercentile:
         assert vals == sorted(vals)
 
     def test_weight_of_the_largest_analog_reaches_the_tail(self):
-        """Review A1: a lightly weighted largest analog pulls the P80 less."""
+        """A lightly weighted largest analog pulls the P80 less."""
         v = [9.0, 10.0, 11.0, 12.0, 60.0]
         p80 = [_weighted_percentile(v, [1, 1, 1, 1, w], 0.8) for w in (1.0, 0.2, 0.05, 0.001)]
         assert p80 == sorted(p80, reverse=True)
@@ -146,7 +146,7 @@ class TestWeightedPercentile:
 
     @pytest.mark.parametrize("n", [2, 3, 4, 9])
     def test_small_sample_coverage(self, n):
-        """Review A2: nominal P80 coverage from 4 analogs, P90 from 9; below
+        """Nominal P80 coverage from 4 analogs, P90 from 9; below
         that the estimate is the largest analog and covers n / (n + 1)."""
         rng = np.random.default_rng(100 + n)
         trials = 6000
@@ -190,7 +190,7 @@ class TestQuantileMethodWiring:
 
 
 # ===========================================================================
-# D.1 — BM25
+# BM25
 # ===========================================================================
 
 class TestTokenize:
@@ -420,7 +420,7 @@ class TestBacktestMechanics:
         assert [r["activity_id"] for r in result["rows"]] == ["Q2"]
 
     def test_default_order_compares_numbers_as_numbers(self):
-        """Review A3: RF-9 is older than RF-10."""
+        """RF-9 is older than RF-10."""
         recs = [{"outage_id": o} for o in ("RF-10", "RF-9", "RF-11", "RF-8")]
         assert default_outage_order(recs) == ["RF-8", "RF-9", "RF-10", "RF-11"]
 
@@ -486,7 +486,7 @@ class TestMillbrookBacktest:
         assert summary["n_single_analog"] == 8
 
     def test_weibull_and_hazen_runs_are_comparable(self, summary):
-        """Smoke test (review A4): on this history the two methods differ by
+        """Smoke test: on this history the two methods differ by
         one job, so this pins comparability, not that Weibull is better."""
         import backtest_analogs as bt
         hazen = bt.run(quantile_method="hazen")["summary"]

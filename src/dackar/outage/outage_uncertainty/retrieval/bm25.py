@@ -1,5 +1,5 @@
 """
-BM25 lexical similarity for outage activity descriptions (D.1).
+BM25 lexical similarity for outage activity descriptions.
 
 Token overlap (Jaccard) treats every shared word alike, so two work orders that
 share "pump" and "replace" look as similar as two that share "impeller" and

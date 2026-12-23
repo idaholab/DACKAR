@@ -277,7 +277,7 @@ class HistoricalAnalogConfig:
     analog) or ``"hazen"`` (the previous default, slightly optimistic in the
     tails).
     Applied to the injected DistributionFitter and to the built-in fallback.
-    See outage_uncertainty.uncertainty.distribution_fitter (D.4)."""
+    See outage_uncertainty.uncertainty.distribution_fitter."""
 
     prior_p90_inflation: float = 1.50
     """P90/P50 multiplier for the single-analog and planned-duration priors
@@ -1552,7 +1552,7 @@ def _safe_float(val: Any) -> Optional[float]:
 # ---------------------------------------------------------------------------
 
 LEXICAL_SCORERS = ("bm25", "jaccard")
-"""Lexical scorers accepted by :func:`build_analog_retriever` (D.1)."""
+"""Lexical scorers accepted by :func:`build_analog_retriever`."""
 
 
 def history_case(record: Any) -> Any:
@@ -1627,7 +1627,7 @@ def build_analog_retriever(
         semantic_scorer: Defaults to ``EmbeddingSemanticScorer(embedder=None)``,
             which uses stored embeddings when records carry them and
             character-trigram Jaccard otherwise — deterministic, no model or
-            network needed.  Pass an embedder-backed scorer for D.2.
+            network needed.  Pass an embedder-backed scorer for embedding similarity.
         context_scorer: Defaults to ``ContextSimilarityScorer()``.
         **retriever_kwargs: Passed to :class:`HistoricalAnalogRetriever`
             (``distribution_fitter``, ``outlier_handler``, ...).
