@@ -76,6 +76,16 @@
           "minimum": 0,
           "description": "When the job can first start, in hours from the plan start: its actual start if work has begun, otherwise its detection time (0 when found before the outage). Sent to the schedule engine, which holds the job until then. Null when neither time is known."
         },
+        "schedule_basis": {
+          "type": "string",
+          "enum": ["resource_constrained", "critical_path"],
+          "description": "Schedule the insertion point was chosen on: the schedule engine's planned resource-constrained schedule when the engine provides one, otherwise the critical-path schedule."
+        },
+        "planned_finish_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Planned finish without the job on the schedule named by schedule_basis, in hours from the plan start."
+        },
         "starts_after_planned_finish": {
           "type": "boolean",
           "description": "True when the job can only start at or after the planned finish (baseline critical-path length). It is then inserted after the plan's last task, not after the task with the most float."

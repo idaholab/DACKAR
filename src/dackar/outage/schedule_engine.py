@@ -131,6 +131,23 @@ both cases it falls back to its unconstrained critical-path calculation, adds
 a note, and records ``provenance.schedule_engine_status = "failed"`` with the
 error.
 
+Planned schedule (optional)
+---------------------------
+An engine may also implement ``planned_schedule(outage_id, schedule_version)``
+(:class:`PlannedScheduleProvider`), returning the plan's own
+resource-constrained schedule without the job::
+
+    {"finish_hours": 319.0,
+     "tasks": {"T01": {"start_hours": 0.0, "finish_hours": 12.0}, ...}}
+
+Hours are from the outage start.  Stage E then chooses the insertion point on
+that schedule rather than the critical-path one: the task active when the job
+starts, and "after the planned finish" against ``finish_hours``.  Recorded as
+``insertion_point.schedule_basis = "resource_constrained"``.
+:func:`validate_planned_schedule` checks the return value; an engine without
+the method, or one that fails or returns something unusable, leaves Stage E on
+the critical-path schedule with a note.
+
 Duration distributions
 ----------------------
 ``duration_distribution`` uses the scheduler's JSON form, which Stage D writes
@@ -171,10 +188,12 @@ import numpy as np
 
 JsonDict = Dict[str, Any]
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 """Version of the request / response contract.  1.1 adds
-``contract_version`` and ``insertion.earliest_start_hours``; both are
-optional, so a 1.0 engine still works (it ignores the earliest start)."""
+``contract_version`` and ``insertion.earliest_start_hours``; 1.2 adds the
+optional ``planned_schedule`` method.  All are optional, so a 1.0 engine still
+works (it ignores the earliest start, and Stage E places the job on the
+critical-path schedule)."""
 
 SWANSON_PROBABILITIES = (0.3, 0.4, 0.3)
 """Swanson's rule: P10 / P50 / P90 weighted 0.3 / 0.4 / 0.3."""
@@ -220,6 +239,65 @@ class ScheduleImpactEngine(Protocol):
             Exception: Any exception means the engine failed; Stage E falls
                 back to its critical-path calculation and records why.
         """
+
+
+@runtime_checkable
+class PlannedScheduleProvider(Protocol):
+    """An engine that can also report the plan's own schedule (optional)."""
+
+    def planned_schedule(self, outage_id: str, schedule_version: str) -> JsonDict:
+        """The plan's resource-constrained schedule without the job.
+
+        Args:
+            outage_id: Outage whose plan to schedule.
+            schedule_version: Plan version, as in the request.
+
+        Returns:
+            ``{"finish_hours": float, "tasks": {task_id: {"start_hours",
+            "finish_hours"}}}``, hours from the outage start.
+
+        Raises:
+            Exception: Any exception means the schedule is unavailable; Stage
+                E uses the critical-path schedule and says why.
+        """
+
+
+def validate_planned_schedule(schedule: Mapping[str, Any]) -> JsonDict:
+    """Check a :meth:`PlannedScheduleProvider.planned_schedule` result.
+
+    Args:
+        schedule: The engine's return value.
+
+    Returns:
+        ``{"finish_hours": float, "tasks": {task_id: (start, finish)}}``
+        with floats, for Stage E to use.
+
+    Raises:
+        ValueError: Not a mapping, no tasks, a start or finish that is
+            missing, not a finite non-negative number, or a finish before its
+            start, or ``finish_hours`` before a task's finish.
+    """
+    if not isinstance(schedule, Mapping):
+        raise ValueError(f"planned schedule must be a mapping; got {type(schedule).__name__}")
+    tasks = schedule.get("tasks")
+    if not isinstance(tasks, Mapping) or not tasks:
+        raise ValueError("planned schedule needs a non-empty 'tasks' mapping")
+    _check_number("planned schedule finish_hours", schedule.get("finish_hours"), minimum=0.0)
+    finish = float(schedule["finish_hours"])
+    out: Dict[str, "tuple[float, float]"] = {}
+    for task_id, times in tasks.items():
+        if not isinstance(times, Mapping):
+            raise ValueError(f"planned schedule task {task_id!r} must be a mapping")
+        start, end = times.get("start_hours"), times.get("finish_hours")
+        _check_number(f"planned schedule {task_id}.start_hours", start, minimum=0.0)
+        _check_number(f"planned schedule {task_id}.finish_hours", end, minimum=0.0)
+        if float(end) < float(start) - _HOURS_TOLERANCE:
+            raise ValueError(f"planned schedule {task_id}: finish {end} before start {start}")
+        if float(end) > finish + _HOURS_TOLERANCE:
+            raise ValueError(f"planned schedule {task_id}: finish {end} after the plan's "
+                             f"finish_hours {finish}")
+        out[str(task_id)] = (float(start), float(end))
+    return {"finish_hours": finish, "tasks": out}
 
 
 def _check_number(name: str, value: Any, *, minimum: Optional[float] = None,

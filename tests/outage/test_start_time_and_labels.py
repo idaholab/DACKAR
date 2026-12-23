@@ -161,7 +161,7 @@ class TestAfterThePlannedFinish:
         assert (ip["after_task_id"], ip["before_task_id"]) == ("T01", "END")
         assert ip["earliest_start_hours"] == pytest.approx(216.0)
         assert ip["proposed_start"].startswith("2026-04-10T00:00")  # 216 h, not 24 h
-        assert "at or after the planned finish (200.0 h)" in " ".join(result["notes"])
+        assert "at or after the planned finish (200.0 h, critical-path schedule)" in " ".join(result["notes"])
         _validate(result)
 
     def test_not_the_most_float_task(self):

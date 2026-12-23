@@ -194,18 +194,22 @@ def _work_start_offset_hours(emergent_activity: JsonDict, pert: Any) -> Optional
     return offset
 
 
-def _end_of_plan_task(pert: Any, candidates: List[tuple]) -> Any:
+def _end_of_plan_task(
+    pert: Any, candidates: List[tuple], finish_of: Optional[Callable[[Any, JsonDict], float]] = None,
+) -> Any:
     """The task a job found after the planned finish is inserted after.
 
     The latest-finishing task that still has a successor, so the job sits
     between the plan's last work and its finish milestone (a scheduler may
     refuse an insertion after the plan's sink).  The latest-finishing task
-    overall when every task is a sink.
+    overall when every task is a sink.  ``finish_of(act, cpm_data)`` gives
+    each task's finish; by default its critical-path early finish.
     """
+    finish_of = finish_of or (lambda act, data: data["ef"])
     forward = getattr(pert, "forwardDict", {}) or {}
     with_successor = [(a, d) for a, d in candidates if forward.get(a)]
     pool = with_successor or candidates
-    return max(pool, key=lambda x: (x[1]["ef"], -x[1].get("slack", 0.0)))[0]
+    return max(pool, key=lambda x: (finish_of(x[0], x[1]), -x[1].get("slack", 0.0)))[0]
 
 
 def _task_discipline(act: Any) -> Optional[str]:
@@ -275,6 +279,37 @@ def _sampled_percentile_check(
         + ". The schedule figures follow the sampled distribution."
     )
     return rounded, True, note
+
+
+def _working_day_notes(
+    schedule_network: "_ScheduleNetwork", cp_metrics: JsonDict, *, engine_used: bool,
+) -> List[str]:
+    """A note when the plan works fewer than 24 h a day.
+
+    Stage E's critical-path figures count elapsed hours and ignore the shift;
+    a scheduler that works only in the shift gives a later finish for the same
+    plan, so the two are on different time bases.
+    """
+    day = getattr(schedule_network.pert, "working_hours_per_day", None)
+    try:
+        day = float(day) if day is not None else None
+    except (TypeError, ValueError):
+        return []
+    if day is None or day >= 24:
+        return []
+    note = (
+        f"The plan works {day:g} h a day. The critical-path figures ignore the shift "
+        "and count elapsed hours"
+    )
+    if engine_used:
+        note += (
+            f", while the schedule engine works only in the shift: its baseline "
+            f"({cp_metrics.get('baseline_cp_hours')} h) and the critical path "
+            f"({cp_metrics.get('cpm_baseline_cp_hours')} h) are on different time bases."
+        )
+    else:
+        note += ", so they understate how long the work takes on the plan's calendar."
+    return [note]
 
 
 @dataclass
@@ -508,6 +543,7 @@ class ScheduleImpactAssessor:
 
         # Use pre-computed insertion point when the two-pass pre-pass ran; this
         # avoids traversing the schedule network a second time.
+        schedule_note: Optional[str] = None
         if schedule_context is not None:
             insertion_point = schedule_context.to_insertion_point()
             LOGGER.debug(
@@ -517,8 +553,9 @@ class ScheduleImpactAssessor:
                 getattr(schedule_context, "insertion_on_cp", None),
             )
         else:
+            rc_schedule, schedule_note = self._engine_planned_schedule(emergent_activity)
             insertion_point = self._determine_insertion_point(
-                emergent_activity, intake_result, schedule_network
+                emergent_activity, intake_result, schedule_network, rc_schedule=rc_schedule,
             )
         if "earliest_start_hours" not in insertion_point:
             # Pre-pass insertion point: add the start time it does not carry.
@@ -531,6 +568,9 @@ class ScheduleImpactAssessor:
                 work_start is not None
                 and work_start >= schedule_network.baseline_cp_hours - _FLOAT_EPSILON
             )
+            insertion_point.setdefault("schedule_basis", "critical_path")
+            insertion_point.setdefault(
+                "planned_finish_hours", round(schedule_network.baseline_cp_hours, 2))
         # ── Permit / approval lead time ───────────────────────────────────────
         # Computed from execution_mode_flags extracted by Stage A.  Lead time
         # is a fixed calendar overhead before the activity can start — it shifts
@@ -700,6 +740,12 @@ class ScheduleImpactAssessor:
             insertion_point, schedule_network,
             engine_used=engine_response is not None,
             cp_unavailable=bool(cp_metrics.get("cp_impact_unavailable")),
+        )
+        start_notes = (
+            ([schedule_note] if schedule_note else [])
+            + start_notes
+            + _working_day_notes(schedule_network, cp_metrics,
+                                 engine_used=engine_response is not None)
         )
 
         return {
@@ -952,11 +998,16 @@ class ScheduleImpactAssessor:
         """
         notes: List[str] = []
         earliest = insertion_point.get("earliest_start_hours")
-        baseline = schedule_network.baseline_cp_hours
+        baseline = insertion_point.get("planned_finish_hours")
+        if baseline is None:
+            baseline = round(schedule_network.baseline_cp_hours, 2)
+        basis = ("resource-constrained"
+                 if insertion_point.get("schedule_basis") == "resource_constrained"
+                 else "critical-path")
         if insertion_point.get("starts_after_planned_finish"):
             notes.append(
                 f"The job can only start at {earliest} h, at or after the planned "
-                f"finish ({round(baseline, 2)} h): it is inserted after the plan's "
+                f"finish ({baseline} h, {basis} schedule): it is inserted after the plan's "
                 f"last task ({insertion_point.get('after_task_id')}) instead of "
                 "after the task with the most float, and extends the outage."
             )
@@ -1088,6 +1139,7 @@ class ScheduleImpactAssessor:
         emergent_activity: JsonDict,
         intake_result: JsonDict,
         schedule_network: _ScheduleNetwork,
+        rc_schedule: Optional[JsonDict] = None,
     ) -> JsonDict:
         """Determine where in the schedule network to insert the emergent activity.
 
@@ -1107,11 +1159,20 @@ class ScheduleImpactAssessor:
                after_task_id on the critical path (or None if after_task is
                a sink).
 
+        With ``rc_schedule`` (the engine's planned schedule, from
+        :func:`~dackar.outage.schedule_engine.validate_planned_schedule`),
+        strategies 0 and 1 and the proposed start use its start and finish
+        times and its finish instead of the critical-path ones; strategy 2
+        still chooses by critical-path float.  ``schedule_basis`` records
+        which schedule was used.
+
         Returns insertion_point dict with:
             after_task_id, before_task_id, outage_phase, proposed_start (ISO),
             proposed_finish (ISO), emergent_task_id, earliest_start_hours
             (when the job can first start, hours from the plan start,
-            clamped at 0; None when unknown) and starts_after_planned_finish.
+            clamped at 0; None when unknown), starts_after_planned_finish and
+            schedule_basis (``resource_constrained`` or ``critical_path``)
+            and planned_finish_hours (the finish on that schedule).
         """
         pert = schedule_network.pert
         activity_id: str = emergent_activity["activity_id"]
@@ -1138,22 +1199,44 @@ class ScheduleImpactAssessor:
             if data.get("es") is not None and data.get("ef") is not None
         ]
 
+        # Times to place the job by: the engine's resource-constrained plan
+        # when it gave one covering these tasks, else the critical path.
+        rc_times: Dict[Any, Tuple[float, float]] = {}
+        if rc_schedule:
+            for act, _data in candidates:
+                times = rc_schedule["tasks"].get(act.name)
+                if times is not None:
+                    rc_times[act] = times
+        timed = [(a, d) for a, d in candidates if a in rc_times] if rc_times else candidates
+        basis = "resource_constrained" if rc_times else "critical_path"
+
+        def start_of(act: Any, data: JsonDict) -> float:
+            return rc_times[act][0] if rc_times else data["es"]
+
+        def finish_of(act: Any, data: JsonDict) -> float:
+            return rc_times[act][1] if rc_times else data["ef"]
+
+        planned_finish = (
+            float(rc_schedule["finish_hours"]) if rc_times
+            else schedule_network.baseline_cp_hours
+        )
+
         after_act = None
         work_start = _work_start_offset_hours(emergent_activity, pert)
         after_planned_finish = bool(
-            candidates and work_start is not None
-            and work_start >= schedule_network.baseline_cp_hours - _FLOAT_EPSILON
+            timed and work_start is not None
+            and work_start >= planned_finish - _FLOAT_EPSILON
         )
 
         if after_planned_finish:
             # Strategy 0: found after the planned finish; the most-float task
             # would read "no impact" for work that can only extend the outage.
-            after_act = _end_of_plan_task(pert, candidates)
+            after_act = _end_of_plan_task(pert, timed, finish_of)
         elif actual_start_offset is not None:
             # Strategy 1: find the active task at the detected time
             active_at_time = [
-                (act, data) for act, data in candidates
-                if data["es"] <= actual_start_offset <= data["ef"]
+                (act, data) for act, data in timed
+                if start_of(act, data) <= actual_start_offset <= finish_of(act, data)
             ]
             if active_at_time:
                 # Among active tasks, prefer the one on the CP (slack ≈ 0)
@@ -1184,7 +1267,7 @@ class ScheduleImpactAssessor:
         before_act = successors[0] if successors else None
 
         # Compute proposed times (absolute datetimes)
-        after_es = info[after_act]["ef"] if after_act in info else 0.0
+        after_es = finish_of(after_act, info[after_act]) if after_act in info else 0.0
         if after_planned_finish:
             after_es = max(after_es, work_start)
         proposed_start_iso: Optional[str] = None
@@ -1212,7 +1295,40 @@ class ScheduleImpactAssessor:
                 round(max(work_start, 0.0), 2) if work_start is not None else None
             ),
             "starts_after_planned_finish": after_planned_finish,
+            "schedule_basis": basis,
+            "planned_finish_hours": round(planned_finish, 2),
         }
+
+    def _engine_planned_schedule(
+        self, emergent_activity: JsonDict,
+    ) -> "Tuple[Optional[JsonDict], Optional[str]]":
+        """The engine's planned schedule, to place the job on, if it has one.
+
+        Args:
+            emergent_activity: The intake record (its ``outage_id``).
+
+        Returns:
+            ``(schedule, note)``: the checked schedule (see
+            :func:`~dackar.outage.schedule_engine.validate_planned_schedule`)
+            or None, and a note when the engine offers one but it could not
+            be used.  None and no note without an engine, with the engine
+            disabled, or with an engine that does not offer one.
+        """
+        engine = self.schedule_engine
+        if (engine is None or not self.config.use_schedule_engine
+                or not isinstance(engine, _engine.PlannedScheduleProvider)):
+            return None, None
+        try:
+            schedule = _engine.validate_planned_schedule(engine.planned_schedule(
+                emergent_activity["outage_id"], self.config.schedule_version_preference))
+        except Exception as exc:  # noqa: BLE001 — place on the CPM schedule, but say so
+            LOGGER.warning("Stage E: the schedule engine's planned schedule is unusable "
+                           "(%s); placing the job on the critical-path schedule.", exc)
+            return None, (
+                f"The schedule engine's planned schedule could not be used ({exc}); the "
+                "insertion point is chosen on the critical-path schedule."
+            )
+        return schedule, None
 
     def _compute_float_analysis(
         self,
@@ -2173,6 +2289,12 @@ class ScheduleImpactAssessor:
         Delegates to Pert.clone_for_analysis() for the copy and to
         Pert.insert_task() for the topology mutation, so that no Pert
         internals are touched directly from this stage.
+
+        With a LOGOS Pert, ``insert_task`` keeps a lagged
+        ``after_task -> before_task`` link instead of bypassing it, so the
+        successor still waits for the lag and the drag at a lagged link is
+        what the job adds beyond the lag, not its whole duration.  The CPM
+        figures at lagged links depend on that LOGOS behaviour.
         """
         modified = pert.clone_for_analysis()
         modified.insert_task(

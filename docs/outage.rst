@@ -125,6 +125,19 @@ last task instead of the task with the most float, and is flagged with
 ``contract_version`` (``dackar.outage.schedule_engine.CONTRACT_VERSION``); an
 engine reporting a different major version is noted.
 
+Placing the job on the engine's schedule.  An engine that also implements
+``planned_schedule(outage_id, schedule_version)`` (contract 1.2) gives the
+plan's own resource-constrained start and finish times.  Stage E then picks
+the task active when the job starts, its proposed start, and "after the
+planned finish" from those times instead of the critical path, and records
+``insertion_point.schedule_basis = "resource_constrained"`` with
+``insertion_point.planned_finish_hours``.  If the schedule is unavailable or
+fails its check, Stage E stays on the critical path and adds a note.
+
+A plan whose working day is under 24 h gets a note: the critical-path figures
+ignore the shift, so they are on a different time base from a scheduler that
+works only in the shift.
+
 Sampled against reported percentiles.  What is sampled does not always
 reproduce Stage D's percentiles: a three-point (3 to 9 similar jobs) has its
 P80 equal to its P90, and the weighted past durations (10 or more) sit
