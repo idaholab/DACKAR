@@ -25,8 +25,8 @@ Stage E (schedule impact) is computed here on the RF-22 schedule
 (``rf22_schedule.json``) with an unconstrained critical-path calculation: the
 emergent job, with Stage D's p80 duration, is inserted after its insertion
 activity and the project duration is recomputed.  This is the plain CPM
-baseline; the resource-constrained Monte Carlo through the LOGOS adapter
-(through ``dackar.outage.schedule_engine``) will replace it.
+baseline; a resource-constrained Monte Carlo through the LOGOS adapter, by
+way of a schedule-engine interface for Stage E (planned), will replace it.
 
 Scenarios (RF-22, all synthetic):
 
@@ -306,10 +306,10 @@ def schedule_impact(activity: JsonDict, analogs: JsonDict, insertion_task: str,
     available = base["tasks"][insertion_task]["tf"]
     # The remaining float is the emergent task's own slack in the modified
     # network, and it sets the criticality label.  ScheduleImpactAssessor
-    # follows the same rule from commit 435f6d3c (mandd/stage-e-engine) on.
-    # Before that it read the slack of the task after the insertion point,
-    # which for an insertion before END is 0 and would label SNUBBER_SCOPE
-    # and AFW_DRAIN_VALVE critical.
+    # uses the same rule once Stage E reads the job's own float; versions
+    # that read the slack of the task after the insertion point give 0 for an
+    # insertion before END, and would label SNUBBER_SCOPE and AFW_DRAIN_VALVE
+    # critical.
     remaining = new["tasks"][emergent_id]["tf"]
     drag = round(new["duration"] - base["duration"], 6)
     if remaining <= 1e-6:
@@ -366,6 +366,7 @@ class _DropPlaceholderScoreWarning(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        """Keep every record except the placeholder-score warning."""
         return _PLACEHOLDER_SCORE_MESSAGE not in record.getMessage()
 
 

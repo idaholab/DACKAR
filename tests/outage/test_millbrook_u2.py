@@ -136,12 +136,14 @@ TIER_REASONS = {
 
 @pytest.fixture(scope="module")
 def planning_results():
+    """The planning pipeline's results on the Millbrook Unit 2 dataset."""
     with contextlib.redirect_stdout(io.StringIO()):
         return planning_pipeline.run_pipeline(
             include_ground_truth=True, dataset=u2.load_planning_dataset())
 
 
 def _entry(results, cid):
+    """The risk-register entry of component *cid* in the planning results."""
     return next(e for e in results["stage_g"]["risk_register"] if e["component_id"] == cid)
 
 
@@ -220,12 +222,13 @@ class TestPhase1DAcceptance:
                                            "above 1.15 and worsening")
     def test_d10_stable_overrun_does_not_count(self, planning_results):
         # This case must show no CR-frequency trend of its own, so that it
-        # tests only the overrun rule.  The CR histories of 2TBS-B-003A and
-        # 2RCS-H-001A (weak trend) are tuned to the rule that compares the
-        # first two training cycles; under the rule that compares the recent
-        # half of the training cycles with the earliest half both read 0.7,
-        # escalating, so this test could not pass.  The change to that rule
-        # also moves one or two of their CRs between cycles, keeping the totals.
+        # tests only the overrun rule.  The expected values need three things
+        # together: the overrun rule (a stable overrun adds nothing), the
+        # frequency rule that compares the recent half of the training cycles
+        # with the earliest half, and CR histories for 2TBS-B-003A and
+        # 2RCS-H-001A under which this case keeps no frequency trend of its
+        # own under that rule (adjusting them moves one or two CRs between
+        # cycles and keeps the totals).
         e = _entry(planning_results, "2TBS-B-003A")
         assert e["trend_score"] == pytest.approx(0.3)
         assert e["trend_label"] == "moderate"
@@ -259,6 +262,7 @@ SCENARIOS = {
 
 @pytest.fixture(scope="module")
 def execution_results():
+    """Stage A-G artifacts of every RF-22 scenario, keyed by scenario name."""
     return {name: u2.run_scenario(name) for name in SCENARIOS}
 
 

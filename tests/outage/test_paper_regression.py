@@ -26,8 +26,10 @@ published):
   ``schedule_impact`` artifact (``demo_scenarios.py``), so these values are
   read back, not recomputed.
 - Analog counts (5 / 5 / 0).  They equal the number of analogs in each
-  scenario's fixture list, so the test only checks that Stage D's threshold
-  drops none of them.
+  scenario's fixture list.  The demo injects no similarity engine, so Stage D
+  scores every candidate as a placeholder and applies no similarity
+  threshold; the count only checks that the stub index's analogs pass through
+  Stage D unchanged.
 
 Known deviations from the paper
 -------------------------------
@@ -88,6 +90,7 @@ TABLE_3 = {
 
 @pytest.fixture(scope="module")
 def execution_results():
+    """Stage A-G artifacts of the three Table 3 scenarios, keyed by scenario name."""
     return {name: demo_scenarios.run_pipeline(getattr(demo_scenarios, name))
             for name in TABLE_3}
 
@@ -100,7 +103,8 @@ class TestTable3:
         assert rec["decision_status"] == TABLE_3[scenario]["decision"]
 
     def test_analog_count(self, execution_results, scenario):
-        # Equals the fixture list length: checks that no analog is filtered out.
+        # Equals the fixture list length: the stub index's analogs pass through
+        # Stage D unchanged (no similarity threshold without a similarity engine).
         analogs = execution_results[scenario]["analogs"]["analogs"]
         assert len(analogs) == TABLE_3[scenario]["analogs"]
 
@@ -161,6 +165,7 @@ FIG_4 = [
 
 @pytest.fixture(scope="module")
 def planning_results():
+    """The planning pipeline's results on the 5-component RHR dataset (Fig. 4)."""
     # run_pipeline prints a report; keep the test output clean.
     with contextlib.redirect_stdout(io.StringIO()):
         return planning_pipeline.run_pipeline(include_ground_truth=True)
@@ -205,7 +210,15 @@ class TestFig4:
 
 def _history(n_training, n_emergent):
     """Degradation CR before every training outage; critical-path emergent
-    work in the last ``n_emergent`` of them."""
+    work in the last ``n_emergent`` of them.
+
+    Args:
+        n_training: Number of training outages (RF-17 onwards).
+        n_emergent: How many of the last outages have emergent work.
+
+    Returns:
+        ``(outage ids, the component's history records)``.
+    """
     outages = [f"RF-{17 + i}" for i in range(n_training)]
     emergent = set(outages[n_training - n_emergent:])
     return outages, {
@@ -246,9 +259,11 @@ class TestEq2Conditioning:
 class TestTable1Bound:
     """Eq. 2 with N = 5 bounds the score by (emergent cycles / 5) x 2.0."""
 
-    @pytest.mark.parametrize("n_emergent,table_1_score", [(2, 1.70), (1, 0.80)])
-    def test_prior_emergent_records_cap_the_score(self, n_emergent, table_1_score):
+    # Table 1 reports 1.70 for two prior emergent records and 0.80 for one;
+    # Eq. 2 gives exactly 0.8 and 0.4.
+    @pytest.mark.parametrize("n_emergent", [pytest.param(2, id="table1-1.70"),
+                                            pytest.param(1, id="table1-0.80")])
+    def test_prior_emergent_records_cap_the_score(self, n_emergent):
         outages, history = _history(5, n_emergent)
         score = CausalScoringService().compute({"X": history}, {}, outages)["X"]["causal_score"]
         assert score == pytest.approx(n_emergent / 5 * 2.0)
-        assert score < table_1_score
