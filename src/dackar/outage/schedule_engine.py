@@ -21,6 +21,7 @@ DACKAR's own tests use a fake engine.  Change both repositories together.
 Request::
 
     {
+      "contract_version": "1.1",
       "outage_id": "RF-22",
       "schedule_version": "working",
       "emergent_task": {
@@ -32,7 +33,7 @@ Request::
         "location_id": null
       },
       "insertion": {"after_task_id": "T11", "before_task_id": "END",
-                    "lead_hours": 4.0},
+                    "lead_hours": 4.0, "earliest_start_hours": 30.0},
       "n_samples": 1000,
       "seed": 42
     }
@@ -40,6 +41,8 @@ Request::
 ========================================  ==============  ============================================
 Request field                             Type / unit     Meaning
 ========================================  ==============  ============================================
+``contract_version``                      str             Version of this contract
+                                                          (``CONTRACT_VERSION``). Engines may ignore it.
 ``outage_id``                             str             Outage whose plan the engine loads.
 ``schedule_version``                      str             Plan version Stage E used (its
                                                           ``schedule_version_preference``). The engine
@@ -64,6 +67,15 @@ Request field                             Type / unit     Meaning
                                                           can start. Not included in the duration or
                                                           its distribution: the engine adds it as a
                                                           delay.
+``insertion.earliest_start_hours``        float, h, >= 0  Optional: when the job can first start,
+                                          or absent       from the outage start: its actual start
+                                                          if work has begun, otherwise its detection
+                                                          time (0 when found before the outage).
+                                                          The lead time runs from it: the job starts
+                                                          no earlier than this plus ``lead_hours``,
+                                                          and no earlier than its predecessor's
+                                                          finish plus ``lead_hours``. Absent when
+                                                          Stage E has neither time.
 ``n_samples``                             int, >= 1       Samples to run.
 ``seed``                                  int             Seed, so a run can be replayed.
 ========================================  ==============  ============================================
@@ -106,6 +118,9 @@ Response field                        Type / unit        Meaning
 ``n_incomplete`` (required)           int                Samples that could not finish, in [0,
                                                          ``n_samples``].
 ``notes``                             list of str        Copied into Stage E's notes.
+``contract_version``                  str                Optional: the contract version the engine
+                                                         implements. A different major version is
+                                                         noted, not rejected.
 ====================================  =================  ============================================
 
 Finishes are hours from the outage start.  Engines may add keys.
@@ -127,14 +142,24 @@ as ``historical_analogs.duration_distribution.sampling_distribution``::
     {"type": "lognormal",   "p50": 12, "p80": 15}
     {"type": "lognormal",   "median": 12, "sigma": 0.25}
 
-each with optional ``source`` and ``n_observations``.  Values are hours.  The
-three-point is discrete: draws take only its three values, so every quantile
-above 0.70 of the draws is ``high``, and a sampled P80 equals the P90 that
-Stage D reports (its P50 and P90 match).
+each with optional ``source`` and ``n_observations``.  Values are hours.
 :func:`sampling_distribution_from_percentiles` builds one from Stage D's
 percentiles when Stage D gave none, and :func:`make_sampler` draws from any
 of them, so Stage E's own Monte Carlo uses the same distribution an engine
 would.
+
+What is sampled does not always reproduce the percentiles Stage D reports:
+
+- **Empirical** (10 or more similar jobs): draws invert the weighted CDF of
+  the past durations, while Stage D's percentiles use plotting positions,
+  which sit further into the tail.  The sampled P50 / P80 / P90 are usually
+  somewhat lower.
+- **Three-point** (3 to 9 similar jobs): draws take only its three values, so
+  every quantile above 0.70 is ``high``.  Its P50 and P90 match Stage D's;
+  its P80 equals the P90.
+
+:func:`sampled_percentiles` gives the percentiles a distribution actually
+produces; Stage E reports them next to Stage D's and flags a difference.
 """
 from __future__ import annotations
 
@@ -145,6 +170,11 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Seque
 import numpy as np
 
 JsonDict = Dict[str, Any]
+
+CONTRACT_VERSION = "1.1"
+"""Version of the request / response contract.  1.1 adds
+``contract_version`` and ``insertion.earliest_start_hours``; both are
+optional, so a 1.0 engine still works (it ignores the earliest start)."""
 
 SWANSON_PROBABILITIES = (0.3, 0.4, 0.3)
 """Swanson's rule: P10 / P50 / P90 weighted 0.3 / 0.4 / 0.3."""
@@ -225,7 +255,8 @@ def validate_response(
 
     Returns:
         Warnings for responses that are usable but worth a note (fewer
-        samples than requested, a baseline shorter than the critical path).
+        samples than requested, a baseline shorter than the critical path,
+        a ``contract_version`` with a different major version).
 
     Raises:
         ValueError: The response cannot be used: a required field is missing,
@@ -285,6 +316,12 @@ def validate_response(
         raise ValueError("notes must be a list of strings")
 
     warnings: List[str] = []
+    version = response.get("contract_version")
+    if version is not None and str(version).split(".")[0] != CONTRACT_VERSION.split(".")[0]:
+        warnings.append(
+            f"The schedule engine implements contract version {version}; Stage E "
+            f"uses {CONTRACT_VERSION}."
+        )
     if n_samples_requested is not None and n_samples < n_samples_requested:
         warnings.append(
             f"The schedule engine ran {n_samples} samples, fewer than the "
@@ -377,8 +414,12 @@ def sampling_distribution_from_analogs(
     reports, Stage D's fitted values) as its middle and high values when
     given, so its sampled P50 and P90 match the numbers shown to the planner;
     its sampled P80 is the high value, i.e. the reported P90 (it is
-    discrete).  The low value is the weighted P10, capped at the middle.
-    Otherwise all three are weighted quantiles of the durations.
+    discrete), so it sits above the reported P80.  The low value is the
+    weighted P10, capped at the middle.  Otherwise all three are weighted
+    quantiles of the durations.  The empirical form's sampled percentiles
+    are those of the inverted weighted CDF, usually somewhat below the
+    plotting-position percentiles Stage D reports.  See
+    :func:`sampled_percentiles`.
 
     Args:
         durations: Past durations in hours; non-finite and non-positive
@@ -445,6 +486,49 @@ def sampling_distribution_from_percentiles(
     if dist.get("sample_size") is not None:
         out["n_observations"] = int(dist["sample_size"])
     return out
+
+
+def sampled_percentiles(sd: Mapping[str, Any]) -> Dict[str, float]:
+    """The P50 / P80 / P90 that draws from a JSON distribution produce.
+
+    Exact, not estimated from draws: the weighted quantile for
+    ``empirical``, the discrete quantile for ``three_point``, and the
+    closed form for ``lognormal``.
+
+    Args:
+        sd: A distribution in the scheduler's JSON form.
+
+    Returns:
+        ``{"p50": ..., "p80": ..., "p90": ...}`` in hours.
+
+    Raises:
+        ValueError: The same distributions :func:`make_sampler` rejects.
+    """
+    kind = sd.get("type")
+    levels = (("p50", 0.50), ("p80", 0.80), ("p90", 0.90))
+    if kind == "empirical":
+        vals = list(sd.get("values") or [])
+        if not vals:
+            raise ValueError("empirical distribution needs at least one value")
+        _probabilities(sd.get("weights"), len(vals), "empirical distribution")
+        return {k: weighted_quantile(vals, sd.get("weights"), q) for k, q in levels}
+    if kind == "three_point":
+        vals = [_parameter(sd, k, positive=False) for k in ("low", "mid", "high")]
+        p = _probabilities(sd.get("probabilities") or SWANSON_PROBABILITIES, 3,
+                           "three_point distribution")
+        cdf = np.cumsum(p)
+        return {k: float(vals[min(int(np.searchsorted(cdf, q - _CDF_TOLERANCE)), 2)])
+                for k, q in levels}
+    if kind == "lognormal":
+        if "median" in sd:
+            mu = math.log(_parameter(sd, "median"))
+            sigma = _parameter(sd, "sigma", positive=False)
+        else:
+            mu = math.log(_parameter(sd, "p50"))
+            sigma = max((math.log(_parameter(sd, "p80")) - mu) / Z80, 0.0)
+        return {"p50": math.exp(mu), "p80": math.exp(mu + Z80 * sigma),
+                "p90": math.exp(mu + Z90 * sigma)}
+    raise ValueError(f"unknown sampling distribution type {kind!r}")
 
 
 def sampling_distribution_for(dist: Mapping[str, Any]) -> Optional[JsonDict]:

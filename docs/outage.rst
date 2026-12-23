@@ -113,6 +113,32 @@ Options on ``ScheduleImpactConfig``:
   as earlier versions did.  The distribution actually sampled is reported as
   ``duration_estimate.sampling_distribution``.
 
+When the job can start.  Stage E sends the engine
+``insertion.earliest_start_hours``: the job's actual start if work has begun,
+otherwise its detection time, in hours from the outage start (0 when found
+before the outage).  The engine holds the job until then; Stage E's own
+critical-path figures do not, and a note says by how much they may understate
+the impact when the job is found after its predecessor finishes.  A job that
+can only start at or after the planned finish is inserted after the plan's
+last task instead of the task with the most float, and is flagged with
+``insertion_point.starts_after_planned_finish``.  The request also carries
+``contract_version`` (``dackar.outage.schedule_engine.CONTRACT_VERSION``); an
+engine reporting a different major version is noted.
+
+Sampled against reported percentiles.  What is sampled does not always
+reproduce Stage D's percentiles: a three-point (3 to 9 similar jobs) has its
+P80 equal to its P90, and the weighted past durations (10 or more) sit
+somewhat below Stage D's plotting positions.  Stage E reports the exact
+percentiles of the sampled distribution as
+``duration_estimate.sampled_percentiles`` and sets
+``duration_estimate.sampled_percentiles_differ``, with a note, when one is off
+by more than 5% and 0.1 h.  The schedule figures follow the sampled
+distribution.
+
+Displaced tasks carry a ``criticality_label`` from their float after the
+insertion and a ``discipline`` from their crews; the plan's START and END
+milestones are never listed.
+
 Testing
 =======
 

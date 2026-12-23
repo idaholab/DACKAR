@@ -70,6 +70,15 @@
         "proposed_finish": {
           "type": ["string", "null"],
           "format": "date-time"
+        },
+        "earliest_start_hours": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "When the job can first start, in hours from the plan start: its actual start if work has begun, otherwise its detection time (0 when found before the outage). Sent to the schedule engine, which holds the job until then. Null when neither time is known."
+        },
+        "starts_after_planned_finish": {
+          "type": "boolean",
+          "description": "True when the job can only start at or after the planned finish (baseline critical-path length). It is then inserted after the plan's last task, not after the task with the most float."
         }
       }
     },
@@ -96,6 +105,20 @@
           "type": "string",
           "enum": ["data_supported", "sme_informed", "low_confidence"],
           "description": "data_supported: based on ≥5 historical analogs with good similarity. sme_informed: based on fewer analogs or SME-adjusted estimate. low_confidence: fallback population or no analog data available."
+        },
+        "sampled_percentiles": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "P50 / P80 / P90 (hours) that the sampled distribution actually produces, computed exactly. Null when nothing was sampled.",
+          "properties": {
+            "p50": { "type": "number", "minimum": 0 },
+            "p80": { "type": "number", "minimum": 0 },
+            "p90": { "type": "number", "minimum": 0 }
+          }
+        },
+        "sampled_percentiles_differ": {
+          "type": "boolean",
+          "description": "True when a sampled percentile differs from Stage D's reported one by more than 5% (and 0.1 h): for example a three-point (3 to 9 similar jobs), whose sampled P80 equals its P90, or the weighted past durations (10 or more), whose percentiles sit below Stage D's plotting positions. A note gives the figures; the schedule impact follows the sampled distribution."
         },
         "sampling_distribution": {
           "type": ["object", "null"],
@@ -243,7 +266,7 @@
           "type": ["number", "null"],
           "minimum": 0,
           "maximum": 1,
-          "description": "Criticality index of the emergent activity: fraction of Monte Carlo samples in which it is on the critical path (CPM methods) or on the resource-constrained critical chain (resource_constrained_monte_carlo)."
+          "description": "Criticality index of the emergent activity: fraction of Monte Carlo samples in which it is on the critical path (CPM methods), or fraction of the completed samples in which it is on the resource-constrained critical chain (resource_constrained_monte_carlo; samples that could not finish are left out)."
         },
         "p80_cp_hours": {
           "type": ["number", "null"],
@@ -305,7 +328,17 @@
             "type": "boolean",
             "description": "True if the displaced task has a TS, NRC, or CAP constraint that limits how long it can be deferred."
           },
-          "regulatory_constraint_note": { "type": ["string", "null"] }
+          "regulatory_constraint_note": { "type": ["string", "null"] },
+          "criticality_label": {
+            "type": "string",
+            "enum": ["critical", "near_critical", "non_critical"],
+            "description": "From the task's total float after the insertion, with the thresholds used for the emergent job's own label."
+          },
+          "discipline": {
+            "type": ["string", "null"],
+            "enum": ["mechanical", "electrical", "I&C", "civil", "nuclear", "operations", "other", null],
+            "description": "Work discipline of the task's largest crew whose skill maps to the intake vocabulary; null when none maps."
+          }
         }
       }
     },

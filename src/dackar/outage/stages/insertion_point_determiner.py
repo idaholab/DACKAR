@@ -333,6 +333,9 @@ class InsertionPointDeterminer:
 
         Mirrors Stage E's ``_determine_insertion_point()`` strategy:
 
+        0. If the job can only start at or after the planned finish (its
+           ``actual_start``, else its ``detection_timestamp``), the plan's
+           last task.
         1. If ``actual_start`` is known, find the task active at that offset.
         2. Otherwise filter by ``outage_phase`` window and pick max-float task.
         """
@@ -346,6 +349,15 @@ class InsertionPointDeterminer:
         ]
         if not candidates:
             return None
+
+        # Strategy 0: found after the planned finish (see Stage E).
+        from dackar.outage.stages.stage_e_schedule import (
+            _end_of_plan_task, _work_start_offset_hours,
+        )
+        work_start = _work_start_offset_hours(emergent_activity, pert)
+        planned_finish = max(d["ef"] for _, d in candidates)
+        if work_start is not None and work_start >= planned_finish - _FLOAT_EPSILON:
+            return _end_of_plan_task(pert, candidates)
 
         # Strategy 1: steer by actual_start
         actual_start_iso: Optional[str] = emergent_activity.get("actual_start")
