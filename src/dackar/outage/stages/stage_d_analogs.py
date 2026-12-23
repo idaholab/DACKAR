@@ -377,8 +377,13 @@ class HistoricalAnalogRetriever:
                     "aggregator weights not updated from config"
                 )
         self.retrieval_index = retrieval_index
-        self.distribution_fitter = distribution_fitter
         # Wire config quantile_method so it governs the injected fitter too.
+        # On a copy: a fitter shared by two retrievers would otherwise take
+        # the method of whichever was built last.
+        if distribution_fitter is not None and hasattr(distribution_fitter, "quantile_method"):
+            import copy as _copy
+            distribution_fitter = _copy.copy(distribution_fitter)
+        self.distribution_fitter = distribution_fitter
         from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
             QUANTILE_METHODS,
         )
@@ -1555,48 +1560,76 @@ LEXICAL_SCORERS = ("bm25", "jaccard")
 """Lexical scorers accepted by :func:`build_analog_retriever`."""
 
 
+HISTORY_KEYS: Dict[str, Tuple[str, ...]] = {
+    "description": ("description", "raw_description", "description_raw"),
+    "outage_id": ("outage_id", "outage_cycle"),
+    "actual_duration_hours": ("actual_duration_hours", "actual_duration_hrs"),
+    "planned_duration_hours": ("planned_duration_hours", "planned_duration_hrs"),
+    "is_emergent": ("is_emergent", "emergent_flag"),
+}
+"""Accepted spellings of the history-record fields that have more than one
+(Millbrook and P6-style), first match wins.  Shared with the backtest."""
+
+
+def history_value(record: Any, field: str) -> Any:
+    """First non-None value of ``field`` in ``record`` under any spelling.
+
+    Args:
+        record: A mapping (a history record).
+        field: A key of :data:`HISTORY_KEYS`, or any other key (read as is).
+
+    Returns:
+        The value, or None when no spelling is present.
+    """
+    for key in HISTORY_KEYS.get(field, (field,)):
+        value = record.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def history_case(record: Any) -> Any:
     """Return an ActivityCase for one historical record.
 
-    ``record`` is an ActivityCase (returned unchanged) or a mapping with any of
-    these keys (Millbrook and P6-style spellings both accepted):
-    ``activity_id``, ``outage_id`` (or ``outage_cycle``), ``plant_id``,
-    ``description`` / ``raw_description`` / ``description_raw``,
-    ``actual_duration_hours`` / ``actual_duration_hrs``,
-    ``planned_duration_hours`` / ``planned_duration_hrs``, ``discipline``,
-    ``task_family``, ``component_family``, ``system_name``, ``outage_phase``,
-    ``is_emergent`` / ``emergent_flag``, ``component_id``.
+    Args:
+        record: An ActivityCase (returned unchanged) or a mapping with any of
+            these keys, under the spellings in :data:`HISTORY_KEYS`:
+            ``activity_id``, ``outage_id``, ``plant_id``, ``description``,
+            ``actual_duration_hours``, ``planned_duration_hours``,
+            ``discipline``, ``task_family``, ``component_family``,
+            ``system_name``, ``outage_phase``, ``is_emergent``,
+            ``component_id``.
+
+    Returns:
+        The ActivityCase; the description serves as both raw and cleaned
+        text, and ``component_id`` goes into its metadata.
     """
     from dackar.outage.outage_uncertainty.domain.activity import ActivityCase
 
     if isinstance(record, ActivityCase):
         return record
 
-    def first(*keys):
-        for k in keys:
-            v = record.get(k)
-            if v is not None:
-                return v
-        return None
+    def first(field):
+        return history_value(record, field)
 
-    text = first("description", "raw_description", "description_raw") or ""
+    text = first("description") or ""
     metadata: Dict[str, Any] = {"features": {}}
     if record.get("component_id") is not None:
         metadata["component_id"] = record["component_id"]
     return ActivityCase(
         activity_id=str(record["activity_id"]),
-        outage_id=str(first("outage_id", "outage_cycle") or ""),
+        outage_id=str(first("outage_id") or ""),
         plant_id=str(record.get("plant_id") or ""),
         raw_description=text,
         cleaned_description=text,
-        actual_duration_hours=first("actual_duration_hours", "actual_duration_hrs"),
-        planned_duration_hours=first("planned_duration_hours", "planned_duration_hrs"),
+        actual_duration_hours=first("actual_duration_hours"),
+        planned_duration_hours=first("planned_duration_hours"),
         discipline=record.get("discipline"),
         task_family=record.get("task_family"),
         component_family=record.get("component_family"),
         system_name=record.get("system_name"),
         outage_phase=record.get("outage_phase"),
-        is_emergent=bool(first("is_emergent", "emergent_flag") or False),
+        is_emergent=bool(first("is_emergent") or False),
         metadata=metadata,
     )
 
@@ -1606,6 +1639,8 @@ def build_analog_retriever(
     config: Optional[HistoricalAnalogConfig] = None,
     *,
     lexical: str = "jaccard",
+    bm25_model: Any = None,
+    prescorer_text_weight: Optional[float] = None,
     semantic_scorer: Any = None,
     context_scorer: Any = None,
     **retriever_kwargs: Any,
@@ -1624,6 +1659,13 @@ def build_analog_retriever(
             synthetic Millbrook Unit 2 history BM25 gives the same P80 coverage
             with lower analog precision and a higher P50 error
             (examples/outage/millbrook_u2/backtest_analogs.py).
+        bm25_model: With ``lexical="bm25"``, the
+            :class:`~dackar.outage.outage_uncertainty.retrieval.bm25.BM25Model`
+            to use, for its ``k1``, ``b`` and stop words (its corpus is
+            replaced by ``history``).  Default ``BM25Model()``.
+        prescorer_text_weight: Share of text similarity in the cheap
+            pre-filter score (the rest is context); the prescorer's default
+            when None.
         semantic_scorer: Defaults to ``EmbeddingSemanticScorer(embedder=None)``,
             which uses stored embeddings when records carry them and
             character-trigram Jaccard otherwise — deterministic, no model or
@@ -1631,6 +1673,13 @@ def build_analog_retriever(
         context_scorer: Defaults to ``ContextSimilarityScorer()``.
         **retriever_kwargs: Passed to :class:`HistoricalAnalogRetriever`
             (``distribution_fitter``, ``outlier_handler``, ...).
+
+    Returns:
+        A :class:`HistoricalAnalogRetriever` whose index holds ``history``.
+
+    Raises:
+        ValueError: Unknown ``lexical``, or ``bm25_model`` given without
+            ``lexical="bm25"``.
     """
     from dackar.outage.outage_uncertainty.retrieval.context_similarity import (
         ContextSimilarityScorer,
@@ -1652,14 +1701,19 @@ def build_analog_retriever(
 
     if lexical not in LEXICAL_SCORERS:
         raise ValueError(f"lexical must be one of {LEXICAL_SCORERS}; got {lexical!r}")
+    if bm25_model is not None and lexical != "bm25":
+        raise ValueError("bm25_model needs lexical='bm25'")
+    prescorer_kwargs: Dict[str, Any] = {}
+    if prescorer_text_weight is not None:
+        prescorer_kwargs["text_weight"] = prescorer_text_weight
     if lexical == "bm25":
         from dackar.outage.outage_uncertainty.retrieval.bm25 import BM25LexicalScorer
 
-        lexical_scorer = BM25LexicalScorer()
-        prescorer = LexicalContextPrescorer(text_scorer=lexical_scorer)
+        lexical_scorer = BM25LexicalScorer(bm25_model)
+        prescorer = LexicalContextPrescorer(text_scorer=lexical_scorer, **prescorer_kwargs)
     else:
         lexical_scorer = LexicalSimilarityScorer()
-        prescorer = LexicalContextPrescorer()
+        prescorer = LexicalContextPrescorer(**prescorer_kwargs)
 
     index = HistoricalActivityIndex(prescorer=prescorer)
     index.build([history_case(r) for r in history])   # also fits BM25

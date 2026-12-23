@@ -168,11 +168,55 @@ class TestQuantileMethodWiring:
 
     def test_stage_d_config_sets_the_injected_fitter(self):
         fitter = DistributionFitter(quantile_method="hazen")
-        HistoricalAnalogRetriever(HistoricalAnalogConfig(), distribution_fitter=fitter)
-        assert fitter.quantile_method == "weibull"
-        HistoricalAnalogRetriever(HistoricalAnalogConfig(quantile_method="hazen"),
-                                  distribution_fitter=fitter)
-        assert fitter.quantile_method == "hazen"
+        r = HistoricalAnalogRetriever(HistoricalAnalogConfig(), distribution_fitter=fitter)
+        assert r.distribution_fitter.quantile_method == "weibull"
+
+    def test_a_shared_fitter_is_not_overwritten(self):
+        # Each retriever sets the method on its own copy, so the one built
+        # last does not decide it for both.
+        shared = DistributionFitter()
+        hazen = HistoricalAnalogRetriever(HistoricalAnalogConfig(quantile_method="hazen"),
+                                          distribution_fitter=shared)
+        weibull = HistoricalAnalogRetriever(HistoricalAnalogConfig(),
+                                            distribution_fitter=shared)
+        assert hazen.distribution_fitter.quantile_method == "hazen"
+        assert weibull.distribution_fitter.quantile_method == "weibull"
+        assert shared.quantile_method == "weibull"
+
+    def test_fallback_policy_uses_its_method(self):
+        from dackar.outage.outage_uncertainty.uncertainty.fallback_policy import (
+            HierarchicalFallbackPolicy,
+        )
+        history = [_case(f"H{i}", "repack valve", task_family="valve_repack",
+                         actual_duration_hours=float(d))
+                   for i, d in enumerate([2, 4, 6, 8, 30])]
+        query = _case("Q", "repack valve", task_family="valve_repack")
+        p80 = {}
+        for method in ("weibull", "hazen"):
+            est = HierarchicalFallbackPolicy(quantile_method=method).estimate(query, history)
+            dist = est.estimated_distribution
+            assert dist.parameters["quantile_method"] == method
+            p80[method] = dist.p80
+        assert p80["weibull"] > p80["hazen"]   # P80: about 25.6 h against 19 h
+
+    def test_fallback_policy_rejects_an_unknown_method(self):
+        from dackar.outage.outage_uncertainty.uncertainty.fallback_policy import (
+            HierarchicalFallbackPolicy,
+        )
+        with pytest.raises(ValueError, match="quantile_method"):
+            HierarchicalFallbackPolicy(quantile_method="type7")
+
+    @pytest.mark.parametrize("method", ["weibull", "hazen"])
+    def test_facade_passes_the_method_to_both_estimates(self, method):
+        from dackar.outage.outage_uncertainty.api.config import AppConfig
+        from dackar.outage.outage_uncertainty.api.facade import (
+            build_duration_uncertainty_service,
+        )
+        service = build_duration_uncertainty_service(
+            AppConfig(quantile_method=method, embedding_enabled=False))
+        estimator = service.similarity_workflow.duration_estimator
+        assert estimator.fitter.quantile_method == method
+        assert estimator.fallback_policy.quantile_method == method
 
     def test_unknown_config_method_is_rejected_at_build(self):
         with pytest.raises(ValueError, match="quantile_method"):
@@ -271,6 +315,40 @@ class TestBM25Model:
             BM25Model(b=1.5)
 
 
+class TestBM25QueryCache:
+
+    def test_cached_query_gives_the_same_scores(self):
+        m = BM25Model().fit([("a", "pump impeller replace"), ("b", "valve packing leak"),
+                             ("c", "pump seal leak")])
+        first = [m.similarity("pump seal leak", "", doc_id=d) for d in "abc"]
+        again = [m.similarity("pump seal leak", "", doc_id=d) for d in "abc"]
+        assert first == again
+        fresh = BM25Model().fit([("a", "pump impeller replace"), ("b", "valve packing leak"),
+                                 ("c", "pump seal leak")])
+        assert [fresh.similarity("pump seal leak", "", doc_id=d) for d in "abc"] == first
+
+    def test_cache_is_dropped_when_the_corpus_changes(self):
+        m = BM25Model().fit([("a", "pump seal leak"), ("b", "valve packing leak")])
+        before = m.similarity("seal leak", "", doc_id="a")
+        m.add("c", "seal leak seal leak")       # "seal" becomes common: lower idf
+        after = m.similarity("seal leak", "", doc_id="a")
+        rebuilt = BM25Model().fit([("a", "pump seal leak"), ("b", "valve packing leak"),
+                                   ("c", "seal leak seal leak")])
+        assert after == pytest.approx(rebuilt.similarity("seal leak", "", doc_id="a"))
+        assert after != pytest.approx(before)
+
+    def test_query_is_tokenized_once_per_corpus_version(self, monkeypatch):
+        from dackar.outage.outage_uncertainty.retrieval import bm25 as bm25_mod
+        m = BM25Model().fit([(str(i), f"pump job {chr(97 + i)}") for i in range(20)])
+        calls = []
+        real = bm25_mod.tokenize
+        monkeypatch.setattr(bm25_mod, "tokenize",
+                            lambda text, stop=None: calls.append(text) or real(text, stop))
+        for i in range(20):
+            m.similarity("pump seal", "", doc_id=str(i))
+        assert calls == ["pump seal"]
+
+
 class TestBM25InTheIndex:
 
     def test_index_build_fits_the_prescorer_scorer(self):
@@ -342,6 +420,30 @@ class TestBuilder:
         lex = r.similarity_engine.lexical_scorer
         assert lex.model.n_docs == 3
         assert r.retrieval_index._prescorer.text_scorer is lex
+
+    def test_bm25_settings_reach_the_model(self):
+        model = BM25Model(k1=2.0, b=0.3, stopwords=["pump"])
+        r = build_analog_retriever(_HISTORY, lexical="bm25", bm25_model=model,
+                                   prescorer_text_weight=0.8)
+        lex = r.similarity_engine.lexical_scorer
+        assert lex.model is model and model.n_docs == 3
+        assert (model.k1, model.b) == (2.0, 0.3)
+        assert r.retrieval_index._prescorer.text_weight == 0.8
+        assert "pump" not in tokenize("pump impeller", model.stopwords)
+
+    def test_bm25_model_needs_bm25(self):
+        with pytest.raises(ValueError, match="bm25_model"):
+            build_analog_retriever(_HISTORY, bm25_model=BM25Model())
+
+    def test_shared_key_map_is_used_by_the_backtest(self):
+        from dackar.outage.evaluation import analog_backtest as bt
+        from dackar.outage.stages.stage_d_analogs import HISTORY_KEYS, history_value
+        rec = {"description_raw": "x", "outage_cycle": "RF-1",
+               "actual_duration_hrs": 3.0, "emergent_flag": True}
+        assert history_value(rec, "description") == "x"
+        assert (bt._text(rec), bt._outage(rec), bt._duration(rec), bt._is_emergent(rec)) == (
+            "x", "RF-1", 3.0, True)
+        assert set(HISTORY_KEYS) >= {"description", "outage_id", "actual_duration_hours"}
 
     def test_default_is_token_overlap(self):
         from dackar.outage.outage_uncertainty.retrieval.lexical_similarity import (

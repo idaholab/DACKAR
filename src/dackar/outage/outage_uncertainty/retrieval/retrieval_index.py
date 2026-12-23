@@ -20,6 +20,7 @@ running WordNet on every pair.
 from __future__ import annotations
 
 import logging
+from typing import Protocol, runtime_checkable
 
 from dackar.outage.outage_uncertainty.domain.activity import ActivityCase
 
@@ -35,6 +36,19 @@ _DEFAULT_CONTEXT_FIELDS: list[str] = [
     "plant_id",
     "outage_phase",
 ]
+
+
+@runtime_checkable
+class TextScorer(Protocol):
+    """Text similarity of two activities, in [0, 1].
+
+    ``fit(activities)`` and ``add(activity)`` are optional: when present the
+    index calls them on build and upsert, so a corpus-based scorer (BM25)
+    keeps its statistics current.
+    """
+
+    def score(self, query: ActivityCase, candidate: ActivityCase) -> float:
+        """Similarity of ``candidate`` to ``query``."""
 
 
 class LexicalContextPrescorer:
@@ -74,7 +88,7 @@ class LexicalContextPrescorer:
         self,
         text_weight: float = 0.5,
         context_fields: list[str] | None = None,
-        text_scorer=None,
+        text_scorer: TextScorer | None = None,
     ) -> None:
         if not 0.0 <= text_weight <= 1.0:
             raise ValueError(f"text_weight must be in [0, 1]; got {text_weight}")

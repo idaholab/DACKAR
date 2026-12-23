@@ -199,6 +199,17 @@ class AppConfig:
     """
 
     # ------------------------------------------------------------------
+    # Duration percentiles
+    # ------------------------------------------------------------------
+    quantile_method: str = "weibull"
+    """
+    Plotting position for the weighted duration percentiles, used by the
+    primary estimate and the hierarchical fallback alike: ``"weibull"``
+    (default; a P80 covers about 80% of new jobs from 4 analogs) or
+    ``"hazen"`` (the earlier behaviour).
+    """
+
+    # ------------------------------------------------------------------
     # Hierarchical fallback
     # ------------------------------------------------------------------
     fallback_min_support: int = 3

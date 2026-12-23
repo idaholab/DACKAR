@@ -56,9 +56,14 @@ import re
 import statistics
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from dackar.outage.stages.stage_d_analogs import history_value
+
 JsonDict = Dict[str, Any]
 
 LOGGER = logging.getLogger(__name__)
+
+# Hours: an actual equal to its percentile counts as covered despite rounding.
+_COVERAGE_TOLERANCE_HOURS = 1e-9
 
 
 def _get(record: Mapping[str, Any], *keys: str) -> Any:
@@ -70,20 +75,20 @@ def _get(record: Mapping[str, Any], *keys: str) -> Any:
 
 
 def _outage(record: Mapping[str, Any]) -> str:
-    return str(_get(record, "outage_id", "outage_cycle") or "")
+    return str(history_value(record, "outage_id") or "")
 
 
 def _duration(record: Mapping[str, Any]) -> Optional[float]:
-    v = _get(record, "actual_duration_hours", "actual_duration_hrs")
+    v = history_value(record, "actual_duration_hours")
     return float(v) if v is not None else None
 
 
 def _is_emergent(record: Mapping[str, Any]) -> bool:
-    return bool(_get(record, "is_emergent", "emergent_flag") or False)
+    return bool(history_value(record, "is_emergent") or False)
 
 
 def _text(record: Mapping[str, Any]) -> str:
-    return str(_get(record, "description", "raw_description", "description_raw") or "")
+    return str(history_value(record, "description") or "")
 
 
 _DATE_KEYS = ("actual_start", "planned_start", "start_date", "created_date", "date")
@@ -131,7 +136,16 @@ def default_outage_order(records: Iterable[Mapping[str, Any]]) -> List[str]:
 
 
 def same_family(query: Mapping[str, Any], analog: Mapping[str, Any]) -> bool:
-    """Default relevance: same component family and same task family."""
+    """Default relevance: same component family and same task family.
+
+    Args:
+        query: The record being estimated.
+        analog: A similar past job Stage D returned.
+
+    Returns:
+        True when the query has a component family and the analog has the
+        same component family and task family.
+    """
     return (
         query.get("component_family") is not None
         and analog.get("component_family") == query.get("component_family")
@@ -140,7 +154,18 @@ def same_family(query: Mapping[str, Any], analog: Mapping[str, Any]) -> bool:
 
 
 def pinball_loss(actual: float, estimate: float, q: float) -> float:
-    """Quantile (pinball) loss of ``estimate`` as the ``q`` quantile."""
+    """Quantile (pinball) loss of ``estimate`` as the ``q`` quantile.
+
+    Args:
+        actual: The actual duration.
+        estimate: The estimated ``q`` quantile.
+        q: Quantile level in (0, 1).
+
+    Returns:
+        ``q * (actual - estimate)`` when the actual is above the estimate,
+        ``(1 - q) * (estimate - actual)`` otherwise; 0 for a perfect
+        estimate.
+    """
     diff = actual - estimate
     return q * diff if diff >= 0 else (q - 1.0) * diff
 
@@ -221,7 +246,7 @@ def _score_query(retriever: Any, q: Mapping[str, Any], relevant, use_labels: boo
     activity = {
         "activity_id": str(q["activity_id"]),
         "raw_description": text,
-        "planned_duration_hours": _get(q, "planned_duration_hours", "planned_duration_hrs"),
+        "planned_duration_hours": history_value(q, "planned_duration_hours"),
         "plant_id": q.get("plant_id"),
     }
     intake: JsonDict = {"expanded_description": text}
@@ -253,7 +278,16 @@ def _score_query(retriever: Any, q: Mapping[str, Any], relevant, use_labels: boo
 
 
 def summarize(rows: Sequence[Mapping[str, Any]]) -> JsonDict:
-    """Aggregate per-query rows into the backtest summary."""
+    """Aggregate per-query rows into the backtest summary.
+
+    Args:
+        rows: The per-query rows of :func:`backtest_analogs`.
+
+    Returns:
+        Counts, P80 and P90 coverage, pinball loss at P80 (relative to the
+        actual), median P50 error, analog precision and related figures; a
+        figure is None when no row supports it.
+    """
     based = [r for r in rows if r["n_analogs"] > 0 and r["p80_hours"] is not None]
 
     def share(pred) -> Optional[float]:
@@ -266,9 +300,11 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> JsonDict:
         "n_analog_based": len(based),
         "n_no_analogs": sum(1 for r in rows if r["n_analogs"] == 0),
         "n_single_analog": sum(1 for r in based if r.get("sample_size") == 1),
-        "coverage_p80": share(lambda r: r["actual_hours"] <= r["p80_hours"] + 1e-9),
+        "coverage_p80": share(
+            lambda r: r["actual_hours"] <= r["p80_hours"] + _COVERAGE_TOLERANCE_HOURS),
         "coverage_p90": (
-            round(sum(1 for r in p90_based if r["actual_hours"] <= r["p90_hours"] + 1e-9)
+            round(sum(1 for r in p90_based
+                      if r["actual_hours"] <= r["p90_hours"] + _COVERAGE_TOLERANCE_HOURS)
                   / len(p90_based), 3) if p90_based else None
         ),
         "pinball_p80": (

@@ -195,10 +195,11 @@ def build_duration_uncertainty_service(
                 trim_pct=config.outlier_trim_pct,
                 mad_scale=config.outlier_mad_scale,
             ),
-            fitter=DistributionFitter(),
+            fitter=DistributionFitter(quantile_method=config.quantile_method),
             confidence_estimator=ConfidenceEstimator(),
             fallback_policy=FallbackPolicy(
                 min_support=config.fallback_min_support,
+                quantile_method=config.quantile_method,
             ),
         ),
     )

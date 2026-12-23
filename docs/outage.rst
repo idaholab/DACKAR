@@ -50,6 +50,10 @@ under ``src/dackar/outage``:
      - Duration-uncertainty and schedule-risk analysis (domain models,
        preprocessing, retrieval, schedule-risk, services, uncertainty and
        visualization submodules).
+   * - ``evaluation``
+     - Backtests: ``backtest_analogs`` replays a history in outage order and
+       scores Stage D's duration forecasts (coverage, pinball loss, P50 error,
+       analog precision).
    * - ``validators``
      - Validation of pipeline inputs and outputs.
 
