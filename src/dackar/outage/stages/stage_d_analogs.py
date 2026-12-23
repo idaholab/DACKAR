@@ -48,6 +48,7 @@ ActivityCase bridging:
 """
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import uuid
@@ -381,8 +382,7 @@ class HistoricalAnalogRetriever:
         # On a copy: a fitter shared by two retrievers would otherwise take
         # the method of whichever was built last.
         if distribution_fitter is not None and hasattr(distribution_fitter, "quantile_method"):
-            import copy as _copy
-            distribution_fitter = _copy.copy(distribution_fitter)
+            distribution_fitter = copy.copy(distribution_fitter)
         self.distribution_fitter = distribution_fitter
         from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
             QUANTILE_METHODS,
@@ -1657,7 +1657,8 @@ def build_analog_retriever(
             pre-filter and the full similarity engine.  The default stays token
             overlap until a backtest on plant data shows BM25 is better; on the
             synthetic Millbrook Unit 2 history BM25 gives the same P80 coverage
-            with lower analog precision and a higher P50 error
+            with the component labels (lower without them), with lower analog
+            precision and a higher P50 error
             (examples/outage/millbrook_u2/backtest_analogs.py).
         bm25_model: With ``lexical="bm25"``, the
             :class:`~dackar.outage.outage_uncertainty.retrieval.bm25.BM25Model`

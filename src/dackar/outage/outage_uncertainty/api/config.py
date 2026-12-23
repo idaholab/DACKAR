@@ -205,8 +205,9 @@ class AppConfig:
     """
     Plotting position for the weighted duration percentiles, used by the
     primary estimate and the hierarchical fallback alike: ``"weibull"``
-    (default; a P80 covers about 80% of new jobs from 4 analogs) or
-    ``"hazen"`` (the earlier behaviour).
+    (default; with equal weights a P80 covers about 80% of new jobs from 4
+    analogs and a P90 about 90% from 9, and with fewer the estimate is the
+    largest analog) or ``"hazen"`` (the earlier behaviour).
     """
 
     # ------------------------------------------------------------------

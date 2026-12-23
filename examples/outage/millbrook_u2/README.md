@@ -152,13 +152,16 @@ What it shows on this history:
   loss is about the same (0.066 against 0.065). 8 of the 21 estimates rest on
   one analog, where the quantile method has no effect. Weibull stays the
   default because of its coverage on small samples in general (see
-  `distribution_fitter.py`), not because of this table.
+  `distribution_fitter.py`), not because of this table: with equal weights a
+  P80 reaches its nominal coverage from 4 analogs and a P90 from 9; with
+  fewer, the estimate is the largest analog.
 - **The paper's 0.35 threshold admits wrong-family analogs**: about a third of
   the analogs are from another family and P80 coverage drops to about 67%.
-- **BM25 gives the same P80 coverage as token overlap, with lower analog
-  precision and a higher P50 error** (precision 0.79 against 0.93 and P50
-  error 0.11 against 0.09 with the labels; precision 0.50 against 0.75
-  without them). The synthetic descriptions reuse the same phrases across
+- **With the labels, BM25 gives the same P80 coverage as token overlap
+  (0.81), with lower analog precision and a higher P50 error** (precision 0.79
+  against 0.93, P50 error 0.11 against 0.09). Without the labels its P80
+  coverage is lower (0.77 against 0.82), and so is its precision (0.50
+  against 0.75). The synthetic descriptions reuse the same phrases across
   families, which is exactly where BM25 cannot help, so the default stays
   token overlap until a backtest on plant history.
 

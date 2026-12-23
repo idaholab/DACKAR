@@ -22,9 +22,12 @@ Two plotting positions are available (``quantile_method``):
     Point *i* sits at ``C_i / (W + w_i)``, with ``C_i`` the cumulative weight up
     to and including point *i*, ``w_i`` its own weight and ``W`` the total
     weight.  With uniform weights this is ``i / (n + 1)``, i.e. NumPy's
-    ``method="weibull"``; the positions always increase, and a lightly weighted
-    largest analog sits further below 1 than a heavily weighted one, so its
-    weight reaches the upper tail.  With uniform weights this is the position
+    ``method="weibull"``, and the positions always increase.  The largest
+    analog sits at ``W / (W + w_n)``: about 0.83 for weight 1 among five equal
+    weights, and close to 1 for a nearly weightless one.  Its weight reaches
+    the upper tail through the interpolation: the lighter it is, the further
+    the P80 or P90 sits from it on the segment below.  With uniform weights
+    this is the position
     with exact *predictive* coverage: a new job falls below the i-th of n past
     durations with probability ``i / (n + 1)`` whatever the distribution.
 
@@ -34,6 +37,13 @@ Two plotting positions are available (``quantile_method``):
     from 9.  With fewer, the estimate is the largest analog and covers about
     ``n / (n + 1)`` of new jobs (with 3 analogs, 75% for both).  With unequal
     weights the coverage is approximate.
+
+    A nearly weightless outlier still moves the tail.  With analogs 9, 10, 11,
+    12 and 60 h and the 60 h weight tending to 0, the P90 settles near 36 h
+    (36.05 h at weight 0.001; Hazen gives 21.7 h), because the largest point
+    stays on the CDF at a position close to 1.  A weight of exactly 0 drops
+    the point, and the P90 is then 12 h.  Give a duration zero weight, or
+    remove it as an outlier, to keep it out of the estimate.
 
 ``"hazen"`` (type 5, the previous default)
     Point *i* sits at ``(C_{i-1} + 0.5 w_i) / W``; uniform weights give
@@ -202,7 +212,7 @@ def _weighted_percentile(
     """Compute the *q*-th weighted percentile of *values*.
 
     Uses linear interpolation between adjacent CDF points placed at weighted
-    plotting positions: ``"weibull"`` (default) ``C_i / (W + W/n)``, uniform
+    plotting positions: ``"weibull"`` (default) ``C_i / (W + w_i)``, uniform
     weights giving NumPy's ``method="weibull"``; ``"hazen"``
     ``(C_{i-1} + 0.5 w_i) / W``, uniform weights giving ``method="hazen"``.
 

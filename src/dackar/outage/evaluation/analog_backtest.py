@@ -121,6 +121,13 @@ def default_outage_order(records: Iterable[Mapping[str, Any]]) -> List[str]:
     ``start_date``, ``created_date`` or ``date``) when every outage has one;
     otherwise by id, comparing numbers as numbers (``RF-9`` before ``RF-10``).
     Pass ``outage_order`` to ``backtest_analogs`` when neither is reliable.
+
+    Args:
+        records: History records; each needs an outage id (``outage_id`` or
+            an alias) and may carry one of the date fields above.
+
+    Returns:
+        The distinct outage ids, oldest first.
     """
     first: Dict[str, Optional[datetime.date]] = {}
     for r in records:

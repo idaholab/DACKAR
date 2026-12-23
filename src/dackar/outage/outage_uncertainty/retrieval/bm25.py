@@ -251,16 +251,36 @@ class BM25LexicalScorer:
         self.model = model or BM25Model()
 
     def fit(self, activities: Iterable[ActivityCase]) -> "BM25LexicalScorer":
-        """Replace the model's corpus with ``activities``; returns the scorer."""
+        """Replace the model's corpus with ``activities``.
+
+        Args:
+            activities: The history the scorer compares against.
+
+        Returns:
+            The scorer, for chaining.
+        """
         self.model.fit((a.activity_id, _activity_text(a)) for a in activities)
         return self
 
     def add(self, activity: ActivityCase) -> None:
-        """Add or replace one activity in the model's corpus."""
+        """Add one activity to the model's corpus, or replace the one with its id.
+
+        Args:
+            activity: The past activity to add.
+        """
         self.model.add(activity.activity_id, _activity_text(activity))
 
     def score(self, query: ActivityCase, candidate: ActivityCase) -> float:
-        """Self-normalized BM25 of ``candidate`` for ``query``, in [0, 1]."""
+        """Self-normalized BM25 of ``candidate`` for ``query``.
+
+        Args:
+            query: The emergent activity.
+            candidate: A past activity in the corpus.
+
+        Returns:
+            The BM25 score divided by the query's score against itself, in
+            [0, 1].
+        """
         return self.model.similarity(
             _activity_text(query),
             _activity_text(candidate),
