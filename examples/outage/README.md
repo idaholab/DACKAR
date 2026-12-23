@@ -1,6 +1,7 @@
 # DACKAR Outage — Demos
 
-Four demonstrations of the outage activity analysis pipeline. Demos 1 and 2 and
+Four demonstrations of the outage activity analysis pipeline, plus a synthetic
+test case (`millbrook_u2/`) that feeds both workflows. Demos 1 and 2 and
 the cross-phase demo run offline with no external services (no Neo4j, no
 embedding server, no LOGOS required). The duration-variance demo additionally
 needs the outage schedule-risk layer
@@ -112,6 +113,21 @@ Reuses the two workflow demos, so it has no data of its own.
 |------|---------|
 | `dackar_cross_phase_demo.ipynb` | Interactive notebook tying the two workflows together |
 | `workflow_reference.md` | How the cross-phase narrative maps onto the two pipelines |
+
+### `millbrook_u2/`
+Millbrook Unit 2, a fictional PWR unit with five training outages and an RF-22
+holdout: one synthetic dataset that feeds both the pre-outage risk register
+(workflow 2) and the emergent-work advisor (Stages A–G), on the LOGOS RF-22
+outage schedule. The tests in `tests/outage/test_millbrook_u2.py` pin its
+results. All data is synthetic.
+
+| File | Purpose |
+|------|---------|
+| `README.md` | Start here — the components, the RF-22 scenarios and what each one exercises |
+| `generate_dataset.py` | Seeded generator for the dataset (`--check` verifies the committed file) |
+| `millbrook_u2_dataset.json` | Components, CRs, WOs, activities and the RF-22 ground truth |
+| `rf22_schedule.json` | The RF-22 outage schedule (the LOGOS outage example) |
+| `millbrook_u2_case.py` | Loaders and the three RF-22 execution scenarios (`run_scenario(name)`) |
 
 ### `sample_usage.py`
 A minimal standalone script showing the duration-uncertainty service API end to

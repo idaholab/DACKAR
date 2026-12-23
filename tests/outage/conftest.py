@@ -4,11 +4,12 @@ Shared fixtures for outage module tests.
 Production imports resolve via ``pythonpath = src`` in ``pytest.ini`` (the
 packages are ``dackar.outage.*``); no sys.path manipulation is needed for those.
 
-Demo modules: the two workflow demos live under ``examples/outage/`` (outside
-``src/``, matching ``examples/RCA/demos/``), so they are not importable as
-``dackar.outage.demos.*``.  This conftest puts each demo's own directory on
-``sys.path`` so ``test_orchestrator_e2e`` / ``test_wf2_pipeline`` can import them
-by bare module name (``demo_scenarios`` / ``demo_data`` / ``pipeline``) — the
+Demo modules: the two workflow demos and the Millbrook Unit 2 case live under
+``examples/outage/`` (outside ``src/``, matching ``examples/RCA/demos/``), so they
+are not importable as ``dackar.outage.demos.*``.  This conftest puts each one's
+own directory on ``sys.path`` so the end-to-end and Unit 2 tests can import them
+by bare module name (``demo_scenarios`` / ``demo_data`` / ``pipeline`` /
+``generate_dataset`` / ``millbrook_u2_case``) — the
 same way the companion demo notebooks do, and mirroring
 ``tests/RCA/scenario/conftest.py``.
 
@@ -35,12 +36,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _OUTAGE_ROOT = _REPO_ROOT / "src" / "dackar" / "outage"
 _P6_ADAPTER_ROOT = _OUTAGE_ROOT / "P6_adapter"
 
-# Expose the two workflow demos (examples/outage/) by bare module name.  Only
-# the names the tests import are distinct across the two dirs
-# (demo_scenarios / demo_data / pipeline); demo_plots exists in both but no test
-# imports it, so the shared-name case does not arise.
+# Expose the two workflow demos and the Millbrook Unit 2 case
+# (examples/outage/) by bare module name.  Only the names the tests import are
+# distinct across the dirs (demo_scenarios / demo_data / pipeline /
+# generate_dataset / millbrook_u2_case); demo_plots exists in both workflow
+# dirs but no test imports it, so the shared-name case does not arise.
 _EXAMPLES_OUTAGE = _REPO_ROOT / "examples" / "outage"
-for _demo_dir in ("unexpected_act_workflow_1", "unexpected_act_workflow_2"):
+for _demo_dir in ("unexpected_act_workflow_1", "unexpected_act_workflow_2", "millbrook_u2"):
     _p = str(_EXAMPLES_OUTAGE / _demo_dir)
     if _p not in sys.path:
         sys.path.insert(0, _p)
