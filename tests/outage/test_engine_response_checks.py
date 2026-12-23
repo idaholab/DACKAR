@@ -1,13 +1,13 @@
 """
-Schedule-engine responses: review findings E1 to E4 on the outage MR stack.
+Schedule-engine responses that Stage E cannot use, and how it reports them.
 
-E1/E2  A response that cannot be used (wrong type, not finite, out of range,
-       inconsistent) makes Stage E fall back to its CPM calculation with a
-       note, instead of crashing past the fallback or breaking the output
-       schema.  Usable but odd responses are kept, with a note.
-E3     Percentiles the engine could not reach raise the criticality label.
-E4     When the impact is unavailable because samples could not finish, the
-       texts say so instead of "unknown duration".
+- A response that cannot be used (wrong type, not finite, out of range,
+  inconsistent) makes Stage E fall back to its CPM calculation with a
+  note, instead of crashing past the fallback or breaking the output
+  schema.  Usable but odd responses are kept, with a note.
+- Percentiles the engine could not reach raise the criticality label.
+- When the impact is unavailable because samples could not finish, the
+  texts say so instead of "unknown duration".
 """
 from __future__ import annotations
 

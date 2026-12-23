@@ -1,5 +1,5 @@
 """
-Tests for the Stage E schedule-engine interface (risk platform plan 1.3a).
+Tests for the Stage E schedule-engine interface.
 
 Covers:
     schedule_engine helpers   — sampling distributions chosen by sample size,

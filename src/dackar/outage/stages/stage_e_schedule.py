@@ -102,7 +102,7 @@ _ESTIMATE_BASIS_TEXT = {
 
 
 def _reference_only_notes(duration_dist: JsonDict) -> List[str]:
-    """Note that the impact is sized from a reference-only estimate (D.5).
+    """Note that the impact is sized from a reference-only estimate (zero-analog rule).
 
     With no similar past jobs Stage D still supplies an estimate so the impact
     can be sized, but marks it reference-only; every figure derived from it is

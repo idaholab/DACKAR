@@ -1,6 +1,6 @@
 """
 Reference-only labels on Stage E and Stage F (follow-up to the zero-analog
-rule, D.5).
+rule).
 
 With no similar past jobs, Stage D keeps an estimate (so the schedule impact
 can still be sized) but marks it ``reference_only``.  Stage G already labels

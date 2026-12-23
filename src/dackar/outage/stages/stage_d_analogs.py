@@ -279,7 +279,7 @@ class HistoricalAnalogConfig:
     empirical_min_samples: int = 10
     """Analog count from which ``sampling_distribution`` is the weighted past
     durations themselves (``empirical``).  Starting value, to be calibrated
-    (risk platform plan §5.7, item 4.5)."""
+    on plant data."""
 
     three_point_min_samples: int = 3
     """Analog count from which ``sampling_distribution`` is a three-point
@@ -958,8 +958,8 @@ class HistoricalAnalogRetriever:
     ) -> Optional[JsonDict]:
         """Duration distribution for Stage E's Monte Carlo (and a schedule engine).
 
-        Chosen by how many similar past jobs have an actual duration (plan
-        §5.7): ``empirical_min_samples`` or more → the weighted durations
+        Chosen by how many similar past jobs have an actual duration:
+        ``empirical_min_samples`` or more → the weighted durations
         themselves; ``three_point_min_samples`` or more → P10 / P50 / P90 at
         0.3 / 0.4 / 0.3, using the reported P50 and P90 (so what is sampled
         matches what is shown) and the weighted P10; fewer → rebuilt from the

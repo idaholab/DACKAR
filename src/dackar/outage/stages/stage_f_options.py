@@ -350,7 +350,7 @@ class InsertionOptionGenerator:
                             "schedule risk is unquantified.")
                     option["rationale"] = (option.get("rationale") or "") + note
 
-        # D.5 follow-up: with no similar past jobs Stage D's estimate is
+        # Zero-analog rule: with no similar past jobs Stage D's estimate is
         # reference only, so every option's impact and cost derived from it is
         # indicative.  Flag each option and state it as an assumption (scores
         # are unchanged: the low-confidence tier already lowers them).

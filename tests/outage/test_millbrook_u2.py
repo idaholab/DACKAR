@@ -307,7 +307,7 @@ def test_d5_zero_analog_is_monitor_with_no_estimate(execution_results):
     assert dd["reference_only"] is True and dd["estimate_basis"] == "planned_duration"
 
 
-def test_d5_zero_analog_options_are_labelled_reference_only(execution_results):
+def test_zero_analog_options_are_labelled_reference_only(execution_results):
     # Every Stage F option for the zero-analog drain valve says its impact and
     # cost rest on a reference-only estimate; options backed by similar past
     # jobs (RCP-1) are not labelled.
