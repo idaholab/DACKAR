@@ -81,11 +81,16 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
   insert now, defer within the outage, defer to post-outage, contingency buffer,
   parallel execution, scope reduction and escalate.  Deferral within the outage
   moves the work into the float left on its path; it is ruled out when no float
-  is left, the float is unknown, Stage E labels the work critical or an LCO
-  clock is running, and blocked by a hold point or when the insertion
-  displaces a task with a regulatory constraint.  It is scored like
-  inserting now, because the work is still done in this outage, so it is
-  preferred only when it clears a crew or equipment conflict.
+  is left, the float is unknown, Stage E labels the work critical, the P80
+  finish moves with the work inserted, or an LCO clock is running, and
+  blocked by a hold point or when the insertion displaces a task with a
+  regulatory constraint.  It is scored like inserting now, because the work is
+  still done in this outage, so it is preferred only when it clears a crew or
+  equipment conflict.  Option texts state the P80 / P90 delay when it differs
+  from the median, and say "float on the unconstrained network" when a
+  resource-constrained engine gave the impact.  Parallel execution is offered
+  only with displaced tasks Stage E labels non-critical, never with the plan's
+  START or END.
 - **G. Recommendation** (``stage_g_recommendation``) — rank options and produce
   the recommendation.  Zero-analog rule: with no similar past job that has a
   recorded duration, Stage D's estimate comes from the fallback (planned
