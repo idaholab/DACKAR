@@ -961,8 +961,10 @@ class HistoricalAnalogRetriever:
         Chosen by how many similar past jobs have an actual duration:
         ``empirical_min_samples`` or more → the weighted durations
         themselves; ``three_point_min_samples`` or more → P10 / P50 / P90 at
-        0.3 / 0.4 / 0.3, using the reported P50 and P90 (so what is sampled
-        matches what is shown) and the weighted P10; fewer → rebuilt from the
+        0.3 / 0.4 / 0.3, using the reported P50 and P90 (so the sampled P50
+        and P90 match what is shown; the three-point is discrete, so its
+        sampled P80 is the reported P90) and the weighted P10; fewer → rebuilt
+        from the
         reported percentiles,
         with ``source`` naming the basis (single analog, planned duration or
         fallback policy).  ``None`` when the duration is unknown.

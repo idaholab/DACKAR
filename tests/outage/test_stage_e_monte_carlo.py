@@ -149,11 +149,17 @@ def _dist(p50=8.0, p80=12.0, p90=16.0, mean=None, std=None) -> dict:
 # _build_duration_sampler — distribution fitting
 # ===========================================================================
 
+def _fit_assessor():
+    return ScheduleImpactAssessor(ScheduleImpactConfig(duration_sampling="lognormal_fit"))
+
+
 class TestBuildDurationSampler:
-    """_build_duration_sampler() fits a lognormal and returns a callable."""
+    """_build_duration_sampler() with duration_sampling="lognormal_fit" fits a
+    lognormal and returns a callable (the default draws from Stage D's
+    distribution; see test_schedule_engine.TestSampledDistributionIsReported)."""
 
     def _sampler(self, **kwargs):
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         return assessor._build_duration_sampler(_dist(**kwargs), seed=0)
 
     def test_returns_callable(self):
@@ -175,7 +181,7 @@ class TestBuildDurationSampler:
 
     def test_fit_from_mean_std(self):
         """Method-of-moments path gives samples centred on mean."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         dist = {"p50_hours": 10.0, "p80_hours": None, "mean_hours": 12.0, "std_hours": 3.0}
         s = assessor._build_duration_sampler(dist, seed=0)
         samples = [s() for _ in range(2000)]
@@ -184,7 +190,7 @@ class TestBuildDurationSampler:
 
     def test_fit_from_p90_only(self):
         """Falls back to p90 fitting when p80 is absent."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         dist = {"p50_hours": 10.0, "p80_hours": None, "p90_hours": 16.0}
         s = assessor._build_duration_sampler(dist, seed=0)
         samples = [s() for _ in range(500)]
@@ -192,7 +198,7 @@ class TestBuildDurationSampler:
 
     def test_p50_only_minimal_spread(self):
         """With no spread info, sigma=0.10 — samples near p50."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         dist = {"p50_hours": 10.0}
         s = assessor._build_duration_sampler(dist, seed=0)
         samples = [s() for _ in range(1000)]
@@ -200,7 +206,7 @@ class TestBuildDurationSampler:
 
     def test_permit_lead_hours_added_to_every_sample(self):
         """Every sample must be ≥ permit_lead_hours."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         dist = {"p50_hours": 8.0, "p80_hours": 12.0}
         s = assessor._build_duration_sampler(dist, permit_lead_hours=4.0, seed=0)
         samples = [s() for _ in range(200)]
@@ -211,7 +217,7 @@ class TestBuildDurationSampler:
 
     def test_degenerate_p50_clamped_to_min(self):
         """p50 below _MIN_DURATION_HOURS is clamped before fitting."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         dist = {"p50_hours": 0.0}
         s = assessor._build_duration_sampler(dist, seed=0)
         samples = [s() for _ in range(100)]
@@ -219,7 +225,7 @@ class TestBuildDurationSampler:
 
     def test_sigma_floor_prevents_zero_spread(self):
         """Sigma cannot be smaller than 0.01 (safety floor)."""
-        assessor = ScheduleImpactAssessor()
+        assessor = _fit_assessor()
         # p80 = p50: would produce sigma=0 without floor
         dist = {"p50_hours": 10.0, "p80_hours": 10.0}
         s = assessor._build_duration_sampler(dist, seed=0)

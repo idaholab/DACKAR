@@ -86,6 +86,33 @@ exports — and transforms either into the same canonical :class:`OutageDataset`
 Example inputs live under ``P6_adapter/examples`` (a sample ``.xer`` project and
 a mock CSV export) and are used directly by the test suite.
 
+Schedule engine
+===============
+
+Stage E can hand its schedule-impact calculation to an injected schedule
+engine: ``ScheduleImpactAssessor(..., schedule_engine=engine)``, where
+``engine`` implements ``dackar.outage.schedule_engine.ScheduleImpactEngine``
+(one method, ``assess_insertion(request) -> response``).  The engine inserts
+the job into the outage plan and returns its resource-constrained finish
+percentiles.  DACKAR never imports a scheduler; the LOGOS implementation is
+``CPM.dackar_adapter.LogosScheduleAdapter``.  The request and response fields,
+the distribution forms and how an engine signals failure are documented in
+``dackar.outage.schedule_engine``.  If the engine fails or its response is
+unusable, Stage E falls back to its critical-path Monte Carlo and records
+``provenance.schedule_engine_status = "failed"`` with the error.
+
+Options on ``ScheduleImpactConfig``:
+
+- ``use_schedule_engine`` (default True) — set False to force the
+  critical-path calculation even when an engine is given.
+- ``engine_min_samples`` (default 100) — fewest samples requested from an
+  engine.
+- ``duration_sampling`` (default ``"stage_d"``) — the critical-path Monte
+  Carlo draws from Stage D's ``sampling_distribution`` (the one an engine is
+  sent); ``"lognormal_fit"`` fits a lognormal to Stage D's numbers instead,
+  as earlier versions did.  The distribution actually sampled is reported as
+  ``duration_estimate.sampling_distribution``.
+
 Testing
 =======
 

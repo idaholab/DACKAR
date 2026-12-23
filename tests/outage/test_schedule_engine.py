@@ -301,7 +301,7 @@ class _Pert:
 def _engine_response(**over):
     resp = {
         "engine": "fake.engine", "method": "resource_constrained_monte_carlo",
-        "baseline_finish_hours": 300.0, "planned_finish_hours": 306.0,
+        "baseline_finish_hours": 300.0, "planned_finish_hours": 305.0,
         "finish_hours": {"p50": 306.0, "p80": 311.0, "p90": 315.0},
         "probability_of_meeting_baseline": 0.1, "emergent_criticality": 0.9,
         "n_samples": 200, "n_incomplete": 0, "notes": ["fake note"],
@@ -335,7 +335,9 @@ def _assess(engine=None, *, analogs=None, flags=None, ea_extra=None, **cfg):
         schedule_graph_builder=builder,
         schedule_engine=engine,
     )
-    ea = {"activity_id": "EA1", "outage_id": "RF-22", "planned_duration_hours": 6.0,
+    # The activity's own planned duration (9 h) differs from Stage D's P50
+    # (6 h), so the tests can tell which one the request carries.
+    ea = {"activity_id": "EA1", "outage_id": "RF-22", "planned_duration_hours": 9.0,
           "outage_phase": "maintenance", "discipline": "MECH", "crew_size": 2,
           "raw_description": "Repack valve", **(ea_extra or {})}
     intake = {"outage_phase": "maintenance", "execution_mode_flags": flags or {}}
@@ -367,11 +369,16 @@ class TestStageEWithEngine:
         assert task["task_id"] == "EA::EA1"
         assert task["duration_distribution"]["type"] == "three_point"
         assert task["duration_distribution"]["high"] == 10.0
-        assert task["planned_duration_hours"] == 6.0
+        assert task["planned_duration_hours"] == 6.0   # Stage D's P50, not the 9 h planned
         assert task["required_resources"] == [{"skill_type": "MECH", "crew_count": 2}]
         assert req["insertion"]["after_task_id"] == "T01"
         assert req["insertion"]["lead_hours"] == 0.0
         assert req["n_samples"] == 200 and req["seed"] == 11
+
+    def test_request_duration_is_the_p80_with_use_p80_for_float_analysis(self):
+        engine = _FakeEngine()
+        _assess(engine, use_p80_for_float_analysis=True)
+        assert engine.requests[0]["emergent_task"]["planned_duration_hours"] == 8.0
 
     def test_request_without_stage_d_distribution_rebuilds_from_percentiles(self):
         engine = _FakeEngine()
@@ -397,7 +404,7 @@ class TestStageEWithEngine:
         assert cp["cp_drag_hours"] == 6.0
         assert (cp["p80_cp_hours"], cp["p90_cp_hours"]) == (311.0, 315.0)
         assert cp["cp_sensitivity_score"] == 0.9
-        assert cp["planned_new_cp_hours"] == 306.0
+        assert cp["planned_new_cp_hours"] == 305.0
         assert cp["n_incomplete_samples"] == 0
         assert cp["probability_of_meeting_baseline"] == 0.1
         assert "locked_baseline_cp_hours" not in cp
@@ -564,3 +571,236 @@ class TestStageEWithoutEngine:
     def test_invalid_sampling_mode_is_rejected(self):
         with pytest.raises(ValueError, match="duration_sampling"):
             ScheduleImpactAssessor(ScheduleImpactConfig(duration_sampling="beta"))
+
+
+# ===========================================================================
+# What was sampled is what is reported
+# ===========================================================================
+
+_THREE_POINT = {"type": "three_point", "low": 4.0, "mid": 6.0, "high": 10.0,
+                "probabilities": [0.3, 0.4, 0.3], "source": "historical_analogs",
+                "n_observations": 4}
+
+
+def _dist(**over):
+    d = {"p50_hours": 6.0, "p80_hours": 8.0, "p90_hours": 10.0,
+         "confidence_tier": "sme_informed", "distribution_type": "empirical",
+         "sample_size": 4, "sampling_distribution": dict(_THREE_POINT)}
+    d.update(over)
+    return {"duration_distribution": {k: v for k, v in d.items() if v is not None}}
+
+
+class TestSampledDistributionIsReported:
+
+    def test_engine_path_reports_what_was_sent(self):
+        engine = _FakeEngine()
+        result = _assess(engine)
+        sent = engine.requests[0]["emergent_task"]["duration_distribution"]
+        assert result["duration_estimate"]["sampling_distribution"] == sent
+        _validate(result)
+
+    def test_cpm_path_reports_stage_ds_distribution_and_names_it(self):
+        result = _assess(None)
+        assert result["duration_estimate"]["sampling_distribution"] == _THREE_POINT
+        note = result["notes"][0]
+        assert "200-sample unconstrained CPM Monte Carlo" in note
+        assert "three-point estimate of 4 similar past jobs" in note
+        assert "lognormal" not in note
+        _validate(result)
+
+    def test_lognormal_fit_reports_the_fit(self):
+        result = _assess(None, duration_sampling="lognormal_fit")
+        sd = result["duration_estimate"]["sampling_distribution"]
+        assert sd["type"] == "lognormal" and sd["source"] == "stage_e_lognormal_fit:p50_p80"
+        assert sd["median"] == pytest.approx(6.0)
+        assert "lognormal fitted to Stage D's p50 p80" in result["notes"][0]
+        _validate(result)
+
+    def test_mean_and_std_without_a_distribution_sample_what_is_reported(self):
+        # Before, the report showed a point at P50 (6 h) while the draws came
+        # from a lognormal fitted to mean 9 / std 3 (mean draw about 9 h).
+        analogs = _dist(p80_hours=None, p90_hours=None, sampling_distribution=None,
+                        mean_hours=9.0, std_hours=3.0)
+        stage = ScheduleImpactAssessor(ScheduleImpactConfig(baseline_schedule_version=""))
+        dist = analogs["duration_distribution"]
+        reported = stage._sampled_distribution(dist)
+        assert reported["type"] == "three_point" and reported["mid"] == 6.0
+        draw = stage._build_duration_sampler(dist, seed=0)
+        assert {draw() for _ in range(50)} == {6.0}
+
+    def test_three_scenario_proxy_samples_nothing(self):
+        result = _assess(None, monte_carlo_runs=3)
+        assert result["duration_estimate"]["sampling_distribution"] is None
+        assert "3-scenario deterministic proxy" in result["notes"][0]
+        assert result["provenance"]["monte_carlo_runs"] == 3
+        _validate(result)
+
+    def test_unsampleable_stage_d_distribution_falls_back_to_the_fit(self, caplog):
+        bad = {"type": "three_point", "low": 4.0, "mid": 6.0}   # no high
+        with caplog.at_level("WARNING"):
+            result = _assess(None, analogs=_dist(sampling_distribution=bad))
+        assert "cannot be sampled" in caplog.text
+        assert result["duration_estimate"]["sampling_distribution"]["source"].startswith(
+            "stage_e_lognormal_fit:")
+
+
+class TestEngineStatusAndSampleCount:
+
+    @pytest.mark.parametrize("kwargs, status", [
+        (dict(engine=None), "not_configured"),
+        (dict(engine="fake", use_schedule_engine=False), "disabled"),
+        (dict(engine="fake"), "used"),
+        (dict(engine="error"), "failed"),
+    ])
+    def test_status_is_recorded(self, kwargs, status):
+        engine = kwargs.pop("engine")
+        engine = (_FakeEngine() if engine == "fake"
+                  else _FakeEngine(error=RuntimeError("boom")) if engine == "error" else None)
+        result = _assess(engine, **kwargs)
+        prov = result["provenance"]
+        assert prov["schedule_engine_status"] == status
+        assert (prov["schedule_engine_error"] == "RuntimeError: boom") is (status == "failed")
+        _validate(result)
+
+    def test_unknown_duration_is_recorded(self):
+        result = _assess(_FakeEngine(), analogs=_dist(p50_hours=None, distribution_type="unknown",
+                                                      sampling_distribution=None))
+        assert result["provenance"]["schedule_engine_status"] == "skipped_unknown_duration"
+        assert result["provenance"]["monte_carlo_runs"] == 0
+
+    def test_engine_sample_count_is_credited(self):
+        # monte_carlo_runs=3 alone would be the 3-scenario proxy; the engine
+        # gets at least engine_min_samples and ran 200.
+        with_engine = _assess(_FakeEngine(), monte_carlo_runs=3)
+        proxy = _assess(None, monte_carlo_runs=3)
+        assert with_engine["provenance"]["monte_carlo_runs"] == 200
+        assert with_engine["confidence"] > proxy["confidence"]
+
+    def test_request_building_errors_are_not_engine_failures(self, monkeypatch):
+        def broken(*a, **kw):
+            raise KeyError("outage_id")
+        monkeypatch.setattr(ScheduleImpactAssessor, "_build_engine_request", broken)
+        with pytest.raises(KeyError):
+            _assess(_FakeEngine())
+
+
+# ===========================================================================
+# Bad inputs to the sampling helpers
+# ===========================================================================
+
+class TestSamplingGuards:
+
+    def test_quantile_ignores_non_finite_and_non_positive_values(self):
+        assert eng.weighted_quantile([5.0, float("nan"), -2.0, 0.0, 7.0], None, 0.5) == 5.0
+
+    def test_nan_weight_falls_back_to_equal_weights(self):
+        assert eng.weighted_quantile([1.0, 2.0, 3.0], [float("nan"), 1.0, 1.0], 0.5) == 2.0
+
+    def test_quantile_needs_a_value(self):
+        with pytest.raises(ValueError):
+            eng.weighted_quantile([float("nan")], None, 0.5)
+
+    def test_bad_durations_are_dropped_before_choosing_the_form(self):
+        sd = eng.sampling_distribution_from_analogs(
+            [4.0, float("nan"), -1.0, 5.0, 9.0], [1.0, 1.0, 1.0, float("nan"), 1.0])
+        assert sd["type"] == "three_point" and sd["n_observations"] == 3
+        assert min(sd["low"], sd["mid"], sd["high"]) > 0
+
+    @pytest.mark.parametrize("sd, match", [
+        ({"type": "empirical", "values": []}, "at least one value"),
+        ({"type": "empirical", "values": [1.0, 2.0], "weights": [0.0, 0.0]}, "weights"),
+        ({"type": "empirical", "values": [1.0, float("nan")]}, "finite"),
+        ({"type": "three_point", "low": 1.0, "mid": 2.0}, "'high'"),
+        ({"type": "three_point", "low": 1.0, "mid": 2.0, "high": 3.0,
+          "probabilities": [0.5, float("nan"), 0.5]}, "weights"),
+        ({"type": "lognormal", "p50": 0.0, "p80": 5.0}, "'p50'"),
+        ({"type": "lognormal", "median": 4.0}, "'sigma'"),
+        ({"type": "lognormal", "median": 4.0, "sigma": -1.0}, "'sigma'"),
+    ])
+    def test_make_sampler_rejects_what_cannot_be_sampled(self, sd, match):
+        with pytest.raises(ValueError, match=match):
+            eng.make_sampler(sd, np.random.default_rng(0))
+
+    def test_zero_three_point_values_are_allowed(self):
+        draw = eng.make_sampler({"type": "three_point", "low": 0.0, "mid": 2.0, "high": 3.0},
+                                np.random.default_rng(0))
+        assert {draw() for _ in range(200)} == {0.0, 2.0, 3.0}
+
+    @pytest.mark.parametrize("schema_file, path", [
+        ("historical_analogs.json", ("duration_distribution", "sampling_distribution")),
+        ("schedule_impact_assessment.json", ("duration_estimate", "sampling_distribution")),
+    ])
+    @pytest.mark.parametrize("sd", [
+        {"type": "empirical"}, {"type": "empirical", "values": []},
+        {"type": "three_point", "low": 1.0, "mid": 2.0},
+        {"type": "lognormal", "p50": 4.0}, {"type": "lognormal", "median": 4.0},
+    ])
+    def test_schemas_reject_incomplete_distributions(self, schema_file, path, sd):
+        schema = json.loads((SCHEMAS / schema_file).read_text(encoding="utf-8"))
+        sub = schema["properties"][path[0]]["properties"][path[1]]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(sd, sub)
+
+    def test_stage_d_retrieve_writes_a_schema_valid_distribution(self):
+        # Through Stage D's full retrieve() (the Millbrook Unit 2 case runs
+        # the real retriever over its history), not only its helper.
+        import millbrook_u2_case as u2
+        schema = json.loads((SCHEMAS / "historical_analogs.json").read_text(encoding="utf-8"))
+        kinds = set()
+        for name in u2.SCENARIO_SPECS:
+            analogs = u2.run_scenario(name)["analogs"]
+            jsonschema.validate(analogs, schema)
+            sd = analogs["duration_distribution"].get("sampling_distribution")
+            assert sd is not None
+            kinds.add(sd["type"])
+        assert len(kinds) >= 2   # more than one form is exercised
+
+
+# ===========================================================================
+# Defer within the outage reads the corrected float
+# ===========================================================================
+
+def _assess_before_end(job_slack):
+    """Real Stage E on a job inserted before END that keeps ``job_slack`` h."""
+    pert = _EndPert(job_slack=job_slack)
+    builder = MagicMock()
+    builder.build.return_value = pert
+    stage = ScheduleImpactAssessor(
+        config=ScheduleImpactConfig(baseline_schedule_version="", random_seed=1,
+                                    monte_carlo_runs=20),
+        schedule_loader=lambda *a, **kw: MagicMock(outage_config={"version_id": "V1"}),
+        schedule_graph_builder=builder,
+    )
+    ea = {"activity_id": "EA1", "outage_id": "RF-22", "outage_phase": "maintenance",
+          "raw_description": "Repack AFW drain valve"}
+    analogs = _dist()
+    schedule = stage.assess(ea, {"outage_phase": "maintenance", "execution_mode_flags": {}},
+                            analogs, {"run_id": "R1", "started_at": "2026-04-01T00:00:00Z"})
+    return ea, analogs, schedule
+
+
+@pytest.mark.parametrize("job_slack, feasible", [(50.0, True), (0.0, False)])
+def test_defer_within_outage_uses_the_jobs_own_float(job_slack, feasible):
+    """The AFW drain valve case: work inserted before END keeps float of its
+    own.  Reading END's zero slack instead ruled out deferring within the
+    outage for every such job.  Runs where Stage F has that option (once the
+    zero-analog-rule branch is merged); skipped otherwise."""
+    from dackar.outage.stages.stage_f_options import InsertionOptionGenerator
+
+    ea, analogs, schedule = _assess_before_end(job_slack)
+    assert schedule["insertion_point"]["before_task_id"] == "END"
+    assert schedule["float_analysis"]["remaining_float_after"] == pytest.approx(job_slack)
+    intake = {"has_regulatory_constraint": False, "regulatory_drivers": [],
+              "lco_clock_status": "not_applicable", "safety_classification": "unknown",
+              "unknown_abbreviation_rate": 0.0}
+    chain = {"summary": {"causal_posture": "not_assessed"}, "chain_links": []}
+    options = InsertionOptionGenerator().generate(
+        ea, intake, chain, schedule, analogs,
+        {"run_id": "R1", "started_at": "2026-04-01T00:00:00Z"})["options"]
+    within = [o for o in options if o["option_type"] == "defer_within_outage"]
+    if not within:
+        pytest.skip("Stage F has no defer_within_outage option on this branch")
+    (opt,) = within
+    assert opt["feasible"] is feasible
+    if feasible:
+        assert f"{job_slack:.1f} h of float" in opt["rationale"]

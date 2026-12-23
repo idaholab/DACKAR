@@ -37,21 +37,84 @@ Request::
       "seed": 42
     }
 
-Response (required keys; engines may add more)::
+========================================  ==============  ============================================
+Request field                             Type / unit     Meaning
+========================================  ==============  ============================================
+``outage_id``                             str             Outage whose plan the engine loads.
+``schedule_version``                      str             Plan version Stage E used (its
+                                                          ``schedule_version_preference``). The engine
+                                                          must load the same version, or its baseline
+                                                          will not match Stage E's (Stage E notes a
+                                                          resource-constrained baseline shorter than
+                                                          its critical path).
+``emergent_task.task_id``                 str             Id to give the inserted job.
+``emergent_task.description``             str or null     Free text, for the engine's records.
+``emergent_task.planned_duration_hours``  float, h, > 0   Duration of the job for
+                                                          ``planned_finish_hours``: Stage D's P50 (P80
+                                                          with ``use_p80_for_float_analysis``), not
+                                                          the activity's own planned duration.
+``emergent_task.duration_distribution``   object or null  What to sample (below).
+``emergent_task.required_resources``      list            ``{"skill_type", "crew_count"}`` per crew;
+                                                          empty when unknown.
+``emergent_task.location_id``             str or null     Work location, when known.
+``insertion.after_task_id``               str             Predecessor of the job.
+``insertion.before_task_id``              str or null     Successor; null means none (the job ends on
+                                                          the plan's finish).
+``insertion.lead_hours``                  float, h, >= 0  Permit / approval lead time before the job
+                                                          can start. Not included in the duration or
+                                                          its distribution: the engine adds it as a
+                                                          delay.
+``n_samples``                             int, >= 1       Samples to run.
+``seed``                                  int             Seed, so a run can be replayed.
+========================================  ==============  ============================================
+
+Response::
 
     {
       "engine": "logos.CPM.dackar_adapter",
       "method": "resource_constrained_monte_carlo",
-      "baseline_finish_hours": 319.0,   # plan without the job
-      "planned_finish_hours": 343.0,    # plan with the job at its planned duration
-      "finish_hours": {"p50": 343.0, "p80": 363.0, "p90": 363.0},  # null = not reached
-      "emergent_criticality": 1.0,      # fraction of samples on the critical chain
+      "baseline_finish_hours": 319.0,
+      "planned_finish_hours": 343.0,
+      "finish_hours": {"p50": 343.0, "p80": 363.0, "p90": 363.0},
+      "emergent_criticality": 1.0,
+      "probability_of_meeting_baseline": 0.0,
       "n_samples": 1000,
       "n_incomplete": 0,
       "notes": [...]
     }
 
-Finishes are hours from the outage start.
+====================================  =================  ============================================
+Response field                        Type / unit        Meaning
+====================================  =================  ============================================
+``engine`` (required)                 str                Engine name, recorded in provenance.
+``method`` (required)                 str                One of ``RESPONSE_METHODS`` (the
+                                                         ``cp_impact.method`` enum).
+``baseline_finish_hours`` (required)  float, h, >= 0     Finish of the plan without the job.
+``planned_finish_hours`` (required)   float, h, or null  Finish with the job at
+                                                         ``planned_duration_hours``.
+``finish_hours`` (required)           object, h          ``p50``, ``p80``, ``p90`` of the finish with
+                                                         the job, in order. A percentile is null when
+                                                         the incomplete samples reach it (for example
+                                                         P80 when more than 20% could not finish);
+                                                         every higher one is then null too.
+``emergent_criticality`` (required)   float, [0, 1]      Fraction of the completed samples in which
+                                                         the job is on the plan's resource-
+                                                         constrained critical chain.
+``probability_of_meeting_baseline``   float, [0, 1]      Optional: fraction of samples finishing by
+                                                         ``baseline_finish_hours``.
+``n_samples`` (required)              int, >= 1          Samples run; fewer than requested is noted.
+``n_incomplete`` (required)           int                Samples that could not finish, in [0,
+                                                         ``n_samples``].
+``notes``                             list of str        Copied into Stage E's notes.
+====================================  =================  ============================================
+
+Finishes are hours from the outage start.  Engines may add keys.
+
+Failure: an engine signals failure by raising an exception.  Stage E also
+treats a response that :func:`validate_response` rejects as a failure.  In
+both cases it falls back to its unconstrained critical-path calculation, adds
+a note, and records ``provenance.schedule_engine_status = "failed"`` with the
+error.
 
 Duration distributions
 ----------------------
@@ -62,8 +125,12 @@ as ``historical_analogs.duration_distribution.sampling_distribution``::
     {"type": "three_point", "low": 8, "mid": 12, "high": 20,
                             "probabilities": [0.3, 0.4, 0.3]}
     {"type": "lognormal",   "p50": 12, "p80": 15}
+    {"type": "lognormal",   "median": 12, "sigma": 0.25}
 
-each with optional ``source`` and ``n_observations``.
+each with optional ``source`` and ``n_observations``.  Values are hours.  The
+three-point is discrete: draws take only its three values, so every quantile
+above 0.70 of the draws is ``high``, and a sampled P80 equals the P90 that
+Stage D reports (its P50 and P90 match).
 :func:`sampling_distribution_from_percentiles` builds one from Stage D's
 percentiles when Stage D gave none, and :func:`make_sampler` draws from any
 of them, so Stage E's own Monte Carlo uses the same distribution an engine
@@ -94,8 +161,16 @@ RESPONSE_METHODS = ("resource_constrained_monte_carlo", "cpm_monte_carlo", "cpm_
 # Tolerance for comparing finishes in hours.
 _HOURS_TOLERANCE = 1e-6
 
-# Standard-normal quantile at 0.80 (lognormal fit from P50 and P80).
-_Z80 = 0.8416212335729143
+Z80 = 0.8416212335729143
+"""Standard-normal quantile at 0.80 (lognormal fit from P50 and P80)."""
+
+Z90 = 1.2815515655446004
+"""Standard-normal quantile at 0.90 (lognormal fit from P50 and P90)."""
+
+# Tolerance on the cumulative weight when inverting a weighted CDF, so a
+# quantile that lands exactly on a step is not pushed to the next value by
+# rounding.
+_CDF_TOLERANCE = 1e-12
 
 
 @runtime_checkable
@@ -103,7 +178,18 @@ class ScheduleImpactEngine(Protocol):
     """Computes the schedule impact of inserting one emergent job."""
 
     def assess_insertion(self, request: Mapping[str, Any]) -> JsonDict:
-        """Return the response described in the module docstring."""
+        """Insert the emergent job into the plan and return its impact.
+
+        Args:
+            request: The request described in the module docstring.
+
+        Returns:
+            The response described in the module docstring.
+
+        Raises:
+            Exception: Any exception means the engine failed; Stage E falls
+                back to its critical-path calculation and records why.
+        """
 
 
 def _check_number(name: str, value: Any, *, minimum: Optional[float] = None,
@@ -218,15 +304,55 @@ def validate_response(
 # Distributions
 # ---------------------------------------------------------------------------
 
+def _clean_samples(values: Sequence[Any], weights: Optional[Sequence[Any]],
+                   ) -> "tuple[List[float], List[float]]":
+    """Keep finite, positive durations; keep their weights when all usable.
+
+    Weights are used only when every one is finite and non-negative and they
+    sum to more than zero; otherwise every kept value weighs the same, so one
+    NaN or negative weight cannot collapse or invert the quantiles.
+    """
+    vals = [float(v) for v in values]
+    ws = [1.0] * len(vals) if weights is None else [float(x) for x in weights]
+    if len(ws) != len(vals):
+        raise ValueError(f"{len(vals)} values but {len(ws)} weights")
+    kept = [(v, w) for v, w in zip(vals, ws) if math.isfinite(v) and v > 0]
+    v_out = [v for v, _ in kept]
+    w_out = [w for _, w in kept]
+    if not all(math.isfinite(w) and w >= 0 for w in w_out) or sum(w_out) <= 0:
+        w_out = [1.0] * len(v_out)
+    return v_out, w_out
+
+
 def weighted_quantile(values: Sequence[float], weights: Optional[Sequence[float]],
                       q: float) -> float:
-    """Weighted quantile by the inverted weighted empirical CDF (always a value)."""
-    v = np.asarray(values, dtype=float)
-    w = np.ones_like(v) if weights is None else np.asarray(weights, dtype=float)
+    """Weighted quantile by the inverted weighted empirical CDF.
+
+    Args:
+        values: Durations in hours; non-finite and non-positive values are
+            ignored.
+        weights: One weight per value, or None for equal weights; unusable
+            weights (non-finite, negative, all zero) fall back to equal.
+        q: Quantile in [0, 1].
+
+    Returns:
+        The smallest value whose cumulative weight reaches ``q`` (always one
+        of the values).
+
+    Raises:
+        ValueError: No finite positive value, or ``q`` outside [0, 1].
+    """
+    if not 0.0 <= q <= 1.0:
+        raise ValueError(f"q must be in [0, 1]; got {q!r}")
+    vals, ws = _clean_samples(values, weights)
+    if not vals:
+        raise ValueError("weighted_quantile needs at least one finite positive value")
+    v = np.asarray(vals, dtype=float)
+    w = np.asarray(ws, dtype=float)
     order = np.argsort(v, kind="stable")
     v, w = v[order], w[order]
     cdf = np.cumsum(w) / w.sum()
-    idx = int(np.searchsorted(cdf, q - 1e-12, side="left"))
+    idx = int(np.searchsorted(cdf, q - _CDF_TOLERANCE, side="left"))
     return float(v[min(idx, len(v) - 1)])
 
 
@@ -247,18 +373,31 @@ def sampling_distribution_from_analogs(
     Swanson's 0.3 / 0.4 / 0.3.  Fewer: ``None`` (the caller falls back to the
     percentiles it reports, labelled as such).
 
-    ``p50`` / ``p90``: the percentiles the caller *reports* (Stage D's fitted
-    values).  When given, the three-point uses them as its middle and high
-    values, so the distribution sampled matches the numbers shown to the
-    planner; the low value is the weighted P10, capped at the middle.
+    The three-point uses ``p50`` / ``p90`` (the percentiles the caller
+    reports, Stage D's fitted values) as its middle and high values when
+    given, so its sampled P50 and P90 match the numbers shown to the planner;
+    its sampled P80 is the high value, i.e. the reported P90 (it is
+    discrete).  The low value is the weighted P10, capped at the middle.
     Otherwise all three are weighted quantiles of the durations.
+
+    Args:
+        durations: Past durations in hours; non-finite and non-positive
+            values are dropped (with their weights).
+        weights: One relevance weight per duration, or None; unusable
+            weights (non-finite, negative, all zero) fall back to equal.
+        empirical_min: Fewest durations for the empirical form.
+        three_point_min: Fewest durations for the three-point form.
+        source: ``source`` written on the distribution.
+        p50: Reported P50 to use as the three-point's middle value.
+        p90: Reported P90 to use as the three-point's high value.
+
+    Returns:
+        The distribution in the scheduler's JSON form, or None with fewer
+        than ``three_point_min`` usable durations.
     """
-    vals = [float(d) for d in durations]
+    vals, w = _clean_samples(durations, weights)
     if not vals or len(vals) < three_point_min:
         return None
-    w = [float(x) for x in weights] if weights is not None else [1.0] * len(vals)
-    if any(x < 0 for x in w) or sum(w) <= 0:
-        w = [1.0] * len(vals)
     n = len(vals)
     if n >= empirical_min:
         total = sum(w)
@@ -280,8 +419,16 @@ def sampling_distribution_from_percentiles(
 ) -> Optional[JsonDict]:
     """Distribution for the scheduler from Stage D's reported percentiles.
 
-    A lognormal through P50 and P80 when P80 > P50 (Stage E's earlier
-    behaviour), otherwise a point at P50.  ``None`` when P50 is unknown.
+    Args:
+        dist: Stage D's ``duration_distribution`` (``p50_hours``,
+            ``p80_hours``, ``distribution_type``, ``sample_size``).
+        source: ``source`` written on the distribution; by default
+            ``stage_d_percentiles:<distribution_type>``.
+
+    Returns:
+        A lognormal through P50 and P80 when P80 > P50, otherwise a point at
+        P50 (a three-point with equal values); None when P50 is unknown,
+        not finite or not positive.
     """
     p50 = dist.get("p50_hours")
     if p50 is None or not math.isfinite(float(p50)) or float(p50) <= 0:
@@ -301,40 +448,107 @@ def sampling_distribution_from_percentiles(
 
 
 def sampling_distribution_for(dist: Mapping[str, Any]) -> Optional[JsonDict]:
-    """Stage D's ``sampling_distribution`` if present, else one from its percentiles."""
+    """The distribution to sample for Stage D's estimate.
+
+    Args:
+        dist: Stage D's ``duration_distribution``.
+
+    Returns:
+        A copy of Stage D's ``sampling_distribution`` when present, otherwise
+        :func:`sampling_distribution_from_percentiles`; None when neither
+        exists.
+    """
     sd = dist.get("sampling_distribution")
     if sd:
         return dict(sd)
     return sampling_distribution_from_percentiles(dist)
 
 
+def _parameter(sd: Mapping[str, Any], key: str, *, positive: bool = True) -> float:
+    """``sd[key]`` as a finite float (> 0, or >= 0), or a ValueError naming it."""
+    if key not in sd or sd[key] is None:
+        raise ValueError(f"{sd.get('type')} distribution needs '{key}'")
+    value = float(sd[key])
+    if not math.isfinite(value) or value < 0 or (positive and value == 0):
+        bound = "> 0" if positive else ">= 0"
+        raise ValueError(f"{sd.get('type')} distribution: '{key}' must be finite and "
+                         f"{bound}; got {sd[key]!r}")
+    return value
+
+
+def _probabilities(raw: Optional[Sequence[Any]], n: int, what: str) -> np.ndarray:
+    """Normalized probabilities, or a ValueError when they cannot be used."""
+    p = np.asarray(raw if raw is not None else [1.0] * n, dtype=float)
+    if p.shape != (n,):
+        raise ValueError(f"{what}: expected {n} weights, got {p.size}")
+    if not np.all(np.isfinite(p)) or np.any(p < 0) or p.sum() <= 0:
+        raise ValueError(f"{what}: weights must be finite, non-negative and not all zero")
+    return p / p.sum()
+
+
 def make_sampler(sd: Mapping[str, Any], rng: np.random.Generator) -> Callable[[], float]:
-    """Return a callable drawing one duration (hours) from a JSON distribution."""
+    """Return a callable drawing one duration (hours) from a JSON distribution.
+
+    Args:
+        sd: A distribution in the scheduler's JSON form (module docstring):
+            ``empirical`` (``values`` >= 0, optional ``weights``),
+            ``three_point`` (``low``, ``mid``, ``high`` >= 0, optional
+            ``probabilities``, default
+            Swanson's 0.3 / 0.4 / 0.3) or ``lognormal`` (``p50`` and ``p80``,
+            or ``median`` and ``sigma``).  A three-point is discrete: every
+            quantile above 0.70 of its draws is ``high``.
+        rng: Random generator the draws come from.
+
+    Returns:
+        A function of no arguments returning one sampled duration.
+
+    Raises:
+        ValueError: Unknown ``type``, or a distribution that cannot be
+            sampled: no values, unusable weights or probabilities, or a
+            missing, non-finite or non-positive parameter.
+    """
     kind = sd.get("type")
     if kind == "empirical":
-        vals = np.asarray(sd["values"], dtype=float)
-        w = np.asarray(sd.get("weights") or [1.0] * len(vals), dtype=float)
-        p = w / w.sum()
+        vals = np.asarray(sd.get("values") or [], dtype=float)
+        if vals.size == 0:
+            raise ValueError("empirical distribution needs at least one value")
+        if not np.all(np.isfinite(vals)) or np.any(vals < 0):
+            raise ValueError("empirical distribution: values must be finite and >= 0")
+        p = _probabilities(sd.get("weights"), vals.size, "empirical distribution")
         return lambda: float(rng.choice(vals, p=p))
     if kind == "three_point":
-        vals = np.asarray([sd["low"], sd["mid"], sd["high"]], dtype=float)
-        p = np.asarray(sd.get("probabilities") or SWANSON_PROBABILITIES, dtype=float)
-        p = p / p.sum()
+        vals = np.asarray([_parameter(sd, k, positive=False)
+                           for k in ("low", "mid", "high")], dtype=float)
+        p = _probabilities(sd.get("probabilities") or SWANSON_PROBABILITIES, 3,
+                           "three_point distribution")
         return lambda: float(rng.choice(vals, p=p))
     if kind == "lognormal":
         if "median" in sd:
-            mu, sigma = math.log(float(sd["median"])), float(sd["sigma"])
+            mu = math.log(_parameter(sd, "median"))
+            if "sigma" not in sd or sd["sigma"] is None:
+                raise ValueError("lognormal distribution with 'median' needs 'sigma'")
+            sigma = float(sd["sigma"])
+            if not math.isfinite(sigma) or sigma < 0:
+                raise ValueError(f"lognormal distribution: 'sigma' must be finite and >= 0; "
+                                 f"got {sd['sigma']!r}")
         else:
-            mu = math.log(float(sd["p50"]))
-            sigma = (math.log(float(sd["p80"])) - mu) / _Z80
-        sigma = max(sigma, 0.0)
+            mu = math.log(_parameter(sd, "p50"))
+            sigma = max((math.log(_parameter(sd, "p80")) - mu) / Z80, 0.0)
         return lambda: float(rng.lognormal(mean=mu, sigma=sigma))
     raise ValueError(f"unknown sampling distribution type {kind!r}")
 
 
 def required_resources(emergent_activity: Mapping[str, Any]) -> List[JsonDict]:
-    """Crew requirements of the emergent job: the structured list when given,
-    otherwise ``discipline`` with ``crew_size`` workers (one when unknown)."""
+    """Crew requirements of the emergent job.
+
+    Args:
+        emergent_activity: The intake record.
+
+    Returns:
+        ``required_resources`` when given, otherwise one entry for
+        ``discipline`` (upper-cased) with ``crew_size`` workers (one when
+        unknown); an empty list when neither is known.
+    """
     reqs = emergent_activity.get("required_resources") or []
     if reqs:
         return [dict(r) for r in reqs]
@@ -349,5 +563,5 @@ __all__ = [
     "ScheduleImpactEngine", "validate_response", "RESPONSE_REQUIRED_KEYS",
     "sampling_distribution_from_analogs", "sampling_distribution_from_percentiles",
     "sampling_distribution_for", "make_sampler", "weighted_quantile",
-    "required_resources", "SWANSON_PROBABILITIES",
+    "required_resources", "SWANSON_PROBABILITIES", "RESPONSE_METHODS", "Z80", "Z90",
 ]

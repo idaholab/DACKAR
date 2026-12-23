@@ -249,7 +249,15 @@
             "source": { "type": "string" },
             "n_observations": { "type": ["integer", "null"], "minimum": 0 }
           },
-          "additionalProperties": false
+          "additionalProperties": false,
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "empirical" } } },
+              "then": { "required": ["values"], "properties": { "values": { "minItems": 1 } } } },
+            { "if": { "properties": { "type": { "const": "three_point" } } },
+              "then": { "required": ["low", "mid", "high"] } },
+            { "if": { "properties": { "type": { "const": "lognormal" } } },
+              "then": { "anyOf": [ { "required": ["p50", "p80"] }, { "required": ["median", "sigma"] } ] } }
+          ]
         }
       }
     },

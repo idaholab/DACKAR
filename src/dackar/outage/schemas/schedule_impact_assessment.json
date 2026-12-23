@@ -99,7 +99,32 @@
         },
         "sampling_distribution": {
           "type": ["object", "null"],
-          "description": "Duration distribution sampled for the emergent job (Stage D's sampling_distribution, or one rebuilt from its percentiles), in the scheduler's JSON form."
+          "description": "Duration distribution actually sampled for the emergent job, in the scheduler's JSON form: the one sent to the schedule engine, or the one the CPM Monte Carlo drew from (Stage D's sampling_distribution or one rebuilt from its percentiles; with duration_sampling='lognormal_fit' a lognormal fit, source 'stage_e_lognormal_fit:<basis>'). Null when nothing was sampled (3-scenario proxy, or unknown duration).",
+          "required": ["type"],
+          "properties": {
+            "type": { "type": "string", "enum": ["empirical", "three_point", "lognormal"] },
+            "values": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "weights": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+            "low": { "type": "number", "minimum": 0 },
+            "mid": { "type": "number", "minimum": 0 },
+            "high": { "type": "number", "minimum": 0 },
+            "probabilities": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 3, "maxItems": 3 },
+            "median": { "type": "number", "exclusiveMinimum": 0 },
+            "sigma": { "type": "number", "minimum": 0 },
+            "p50": { "type": "number", "exclusiveMinimum": 0 },
+            "p80": { "type": "number", "exclusiveMinimum": 0 },
+            "source": { "type": "string" },
+            "n_observations": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": false,
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "empirical" } } },
+              "then": { "required": ["values"], "properties": { "values": { "minItems": 1 } } } },
+            { "if": { "properties": { "type": { "const": "three_point" } } },
+              "then": { "required": ["low", "mid", "high"] } },
+            { "if": { "properties": { "type": { "const": "lognormal" } } },
+              "then": { "anyOf": [ { "required": ["p50", "p80"] }, { "required": ["median", "sigma"] } ] } }
+          ]
         },
         "sample_size": {
           "type": ["integer", "null"],
@@ -337,7 +362,24 @@
         "generated_by": { "type": "string" },
         "run_id": { "type": "string" },
         "schedule_graph_version": { "type": ["string", "null"] },
-        "monte_carlo_runs": { "type": ["integer", "null"] }
+        "monte_carlo_runs": {
+          "type": ["integer", "null"],
+          "description": "Samples actually run: the schedule engine's count when it was used, 3 for the 3-scenario proxy, 0 when nothing was sampled."
+        },
+        "random_seed": { "type": ["integer", "null"] },
+        "schedule_engine": {
+          "type": ["string", "null"],
+          "description": "Name of the schedule engine that produced cp_impact; null when it was not used."
+        },
+        "schedule_engine_status": {
+          "type": "string",
+          "enum": ["used", "failed", "not_configured", "disabled", "skipped_unknown_duration"],
+          "description": "used: cp_impact is from the engine. failed: the engine raised or its response was unusable, so cp_impact is from the CPM calculation (see schedule_engine_error and notes). not_configured: no engine was given. disabled: use_schedule_engine is False. skipped_unknown_duration: no duration estimate to send."
+        },
+        "schedule_engine_error": {
+          "type": ["string", "null"],
+          "description": "Why the engine failed, when schedule_engine_status is failed."
+        }
       }
     }
   }

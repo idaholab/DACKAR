@@ -101,6 +101,28 @@ _ESTIMATE_BASIS_TEXT = {
 }
 
 
+def _describe_sampled(sd: Optional[JsonDict]) -> str:
+    """Plain-language name of a sampled distribution, for notes and logs."""
+    if not sd:
+        return "no distribution"
+    kind = sd.get("type")
+    source = str(sd.get("source") or "")
+    if source.startswith("stage_e_lognormal_fit:"):
+        basis = source.split(":", 1)[1].replace("_", " ")
+        return f"a lognormal fitted to Stage D's {basis} (lognormal_fit)"
+    n = sd.get("n_observations")
+    n_text = f" of {n} similar past jobs" if n else ""
+    if kind == "empirical":
+        return f"Stage D's weighted past durations{n_text}"
+    if kind == "three_point":
+        if sd.get("low") == sd.get("mid") == sd.get("high"):
+            return f"a point at Stage D's P50 ({sd.get('mid')} h)"
+        return f"Stage D's three-point estimate{n_text} (P10 / P50 / P90)"
+    if kind == "lognormal":
+        return "a lognormal through Stage D's P50 and P80"
+    return f"a '{kind}' distribution"
+
+
 def _reference_only_notes(duration_dist: JsonDict) -> List[str]:
     """Note that the impact is sized from a reference-only estimate (zero-analog rule).
 
@@ -152,6 +174,10 @@ class _SimResult:
 
     n_runs: int
     emergent_task_id: str
+
+    sampled_distribution: Optional[JsonDict] = None
+    """Distribution the job's duration was drawn from (None for the
+    3-scenario proxy, which evaluates P50 / P80 / P90 directly)."""
 
 
 # ---------------------------------------------------------------------------
@@ -415,20 +441,28 @@ class ScheduleImpactAssessor:
         engine_response: Optional[JsonDict] = None
         engine_note: Optional[str] = None
         engine_warnings: List[str] = []
-        if (
-            not duration_unknown
-            and self.schedule_engine is not None
-            and self.config.use_schedule_engine
-        ):
+        engine_error: Optional[str] = None
+        engine_request: Optional[JsonDict] = None
+        if self.schedule_engine is None:
+            engine_status = "not_configured"
+        elif not self.config.use_schedule_engine:
+            engine_status = "disabled"
+        elif duration_unknown:
+            engine_status = "skipped_unknown_duration"
+        else:
+            engine_status = "used"
+        if engine_status == "used":
+            # Built outside the try: an error here is a DACKAR bug, not an
+            # engine failure, and must not be reported as one.
+            engine_request = self._build_engine_request(
+                emergent_activity, insertion_point, duration_dist,
+                duration_for_float, lead_hours, mc_seed,
+            )
             try:
-                request = self._build_engine_request(
-                    emergent_activity, insertion_point, duration_dist,
-                    duration_for_float, lead_hours, mc_seed,
-                )
-                engine_response = self.schedule_engine.assess_insertion(request)
+                engine_response = self.schedule_engine.assess_insertion(engine_request)
                 engine_warnings = _engine.validate_response(
                     engine_response,
-                    n_samples_requested=request["n_samples"],
+                    n_samples_requested=engine_request["n_samples"],
                     cpm_baseline_hours=schedule_network.baseline_cp_hours,
                 )
                 # Map the response inside the same try: any error here also
@@ -449,6 +483,9 @@ class ScheduleImpactAssessor:
                     "cp_impact is from the unconstrained CPM Monte Carlo."
                 )
                 engine_response = None
+                engine_status = "failed"
+                engine_error = f"{type(exc).__name__}: {exc}"
+        sim_result: Optional[_SimResult] = None
         if engine_response is not None:
             cp_metrics = engine_cp_metrics
             float_analysis = engine_float_analysis
@@ -498,7 +535,19 @@ class ScheduleImpactAssessor:
         crew_continuity = self._assess_crew_continuity(
             emergent_activity, insertion_point, schedule_network
         )
-        confidence = self._compute_confidence(duration_dist, schedule_network)
+        # What was actually sampled, and how many samples: the engine's
+        # request and response, the CPM Monte Carlo's sampler, or nothing (the
+        # 3-scenario proxy evaluates P50 / P80 / P90 directly).
+        if engine_response is not None:
+            sampled = engine_request["emergent_task"]["duration_distribution"]
+            samples_run = int(engine_response["n_samples"])
+        elif sim_result is not None:
+            sampled = sim_result.sampled_distribution
+            samples_run = sim_result.n_runs
+        else:
+            sampled, samples_run = None, 0
+        confidence = self._compute_confidence(duration_dist, schedule_network,
+                                              samples_run=samples_run)
 
         return {
             "activity_id": activity_id,
@@ -515,7 +564,7 @@ class ScheduleImpactAssessor:
                 "distribution_type": duration_dist.get("distribution_type"),
                 "confidence_tier": duration_dist.get("confidence_tier"),
                 "sample_size": duration_dist.get("sample_size"),
-                "sampling_distribution": _engine.sampling_distribution_for(duration_dist),
+                "sampling_distribution": sampled,
                 "reference_only": bool(duration_dist.get("reference_only")),
                 "estimate_basis": duration_dist.get("estimate_basis"),
             },
@@ -535,12 +584,11 @@ class ScheduleImpactAssessor:
                 ]
                 if cp_metrics.get("cp_impact_unavailable")
                 else [
-                    f"cp_impact metrics derived from "
-                    f"{self.config.monte_carlo_runs}-run lognormal Monte Carlo "
-                    f"simulation of a '{duration_dist.get('distribution_type')}' "
-                    "duration estimate (LOGOS Pert CPM engine, BaseCPMmodel pattern)."
+                    f"cp_impact metrics derived from a {samples_run}-sample "
+                    f"unconstrained CPM Monte Carlo; the job's duration is drawn "
+                    f"from {_describe_sampled(sampled)}."
                 ]
-                if self.config.monte_carlo_runs >= 10
+                if sim_result is not None and sampled is not None
                 else [
                     "cp_impact metrics derived from 3-scenario deterministic "
                     "proxy (p50/p80/p90 duration scenarios). "
@@ -552,11 +600,13 @@ class ScheduleImpactAssessor:
                 "generated_by": self.__class__.__name__,
                 "run_id": run_id,
                 "schedule_graph_version": None,
-                "monte_carlo_runs": self.config.monte_carlo_runs,
+                "monte_carlo_runs": samples_run,
                 "random_seed": mc_seed,
                 "schedule_engine": (
                     engine_response.get("engine") if engine_response is not None else None
                 ),
+                "schedule_engine_status": engine_status,
+                "schedule_engine_error": engine_error,
             },
         }
 
@@ -571,7 +621,23 @@ class ScheduleImpactAssessor:
         lead_hours: float,
         seed: int,
     ) -> JsonDict:
-        """Request for :meth:`ScheduleImpactEngine.assess_insertion`."""
+        """Request for :meth:`ScheduleImpactEngine.assess_insertion`.
+
+        Args:
+            emergent_activity: The intake record (ids, description, crews).
+            insertion_point: Stage E's insertion point.
+            duration_dist: Stage D's ``duration_distribution``.
+            planned_duration_hours: Duration sent as the job's
+                ``planned_duration_hours``: Stage D's P50, or P80 with
+                ``use_p80_for_float_analysis`` (the duration Stage E's float
+                analysis uses).  Not the activity's own planned duration.
+                Stage D's P50 is used when None.
+            lead_hours: Permit / approval lead time, sent separately.
+            seed: Seed for the engine's samples.
+
+        Returns:
+            The request described in :mod:`dackar.outage.schedule_engine`.
+        """
         planned = planned_duration_hours
         if planned is None:
             planned = duration_dist.get("p50_hours")
@@ -600,6 +666,14 @@ class ScheduleImpactAssessor:
     @staticmethod
     def _cp_metrics_from_engine(response: JsonDict, cpm_baseline_cp_hours: float) -> JsonDict:
         """Map an engine response onto the ``cp_impact`` block.
+
+        Args:
+            response: A response that passed :func:`validate_response`.
+            cpm_baseline_cp_hours: Unconstrained critical-path length of the
+                plan without the job.
+
+        Returns:
+            The ``cp_impact`` block of the assessment.
 
         ``baseline_cp_hours`` becomes the resource-constrained finish of the
         plan without the job, so ``cp_drag_hours`` compares like with like;
@@ -648,6 +722,14 @@ class ScheduleImpactAssessor:
     ) -> JsonDict:
         """Raise the CPM criticality label when the resource-constrained finish moves.
 
+        Args:
+            float_analysis: The critical-path float analysis.
+            cp_metrics: The engine's ``cp_impact`` block.
+
+        Returns:
+            A copy of ``float_analysis`` with ``criticality_label`` raised as
+            below and ``criticality_basis`` set.
+
         Float is a critical-path notion and can say "non-critical" for a job
         whose crews or equipment push the resource-constrained finish out.
         The label is raised (never lowered):
@@ -686,6 +768,16 @@ class ScheduleImpactAssessor:
 
     @staticmethod
     def _engine_notes(response: JsonDict, cp_metrics: JsonDict) -> List[str]:
+        """Notes for an assessment whose ``cp_impact`` came from the engine.
+
+        Args:
+            response: The engine's response.
+            cp_metrics: The ``cp_impact`` block built from it.
+
+        Returns:
+            What the engine computed and from what, a note when the impact
+            is unavailable, then the engine's own notes.
+        """
         notes = [
             "cp_impact from the resource-constrained schedule engine "
             f"({response.get('engine')}): {response.get('n_samples')} samples of the "
@@ -1005,10 +1097,10 @@ class ScheduleImpactAssessor:
     ) -> _SimResult:
         """Run Monte Carlo simulation for probabilistic CP impact.
 
-        Samples task duration from a lognormal distribution fitted to the
-        Stage D percentile estimates (p50 as median; sigma fitted from p80
-        when available, or from mean/std via method-of-moments).  Each
-        sample is fed to the LOGOS Pert CPM engine using the
+        Samples the task duration from :meth:`_sampled_distribution` (Stage
+        D's ``sampling_distribution`` by default, or a lognormal fit with
+        ``duration_sampling="lognormal_fit"``), and returns that distribution
+        with the result so it is reported as sampled.  Each sample is fed to the LOGOS Pert CPM engine using the
         ``BaseCPMmodel`` pattern: clone once, insert once, then loop
         ``set_durations()`` + ``resetInfo()`` + ``generateInfo()`` per
         iteration, recording the project duration and CP membership of the
@@ -1051,6 +1143,7 @@ class ScheduleImpactAssessor:
             pert, emergent_task_id, seed_dur, after_task_id, before_task_id
         )
 
+        sampled_distribution = self._sampled_distribution(duration_dist)
         sampler = self._build_duration_sampler(duration_dist, permit_lead_hours, seed=seed)
 
         project_durations: List[float] = []
@@ -1085,15 +1178,16 @@ class ScheduleImpactAssessor:
                         on_cp_count += 1
 
         LOGGER.debug(
-            "Stage E MC: %d samples for task '%s' "
-            "(lognormal fit from p50/p80/std; permit_lead=%.1f h).",
-            n_runs, emergent_task_id, permit_lead_hours,
+            "Stage E MC: %d samples for task '%s' (duration from %s; permit_lead=%.1f h).",
+            n_runs, emergent_task_id, _describe_sampled(sampled_distribution),
+            permit_lead_hours,
         )
         return _SimResult(
             project_durations=project_durations,
             on_cp_count=on_cp_count,
             n_runs=n_runs,
             emergent_task_id=emergent_task_id,
+            sampled_distribution=sampled_distribution,
         )
 
     def _run_3scenario_proxy(
@@ -1169,37 +1263,38 @@ class ScheduleImpactAssessor:
             emergent_task_id=emergent_task_id,
         )
 
-    def _build_duration_sampler(
-        self,
-        duration_dist: JsonDict,
-        permit_lead_hours: float = 0.0,
-        seed: Optional[int] = None,
-    ) -> Callable[[], float]:
-        """Return a callable that draws one lognormal sample (hours) per call.
+    def _sampled_distribution(self, duration_dist: JsonDict) -> JsonDict:
+        """The distribution the CPM Monte Carlo draws the job's duration from.
 
-        Fitting priority:
-            1. ``mean_hours`` + ``std_hours`` → method-of-moments lognormal.
-            2. ``p50_hours`` + ``p80_hours``  → sigma from 80th percentile
-               (Φ⁻¹(0.80) ≈ 0.8416).
-            3. ``p50_hours`` + ``p90_hours``  → sigma from 90th percentile
-               (Φ⁻¹(0.90) ≈ 1.2816).
-            4. ``p50_hours`` only             → minimal spread (σ = 0.10),
-               near-deterministic behaviour.
+        With ``duration_sampling="stage_d"`` (default): Stage D's
+        ``sampling_distribution``, or one rebuilt from its percentiles (the
+        same distribution an injected engine is sent).  With
+        ``"lognormal_fit"``, when nothing can be rebuilt, or when Stage D's
+        distribution cannot be sampled (logged): a lognormal fitted
+        to Stage D's numbers (earlier behaviour), in priority order
 
-        ``permit_lead_hours`` is added to every sample so that the approval
-        overhead is always included in the effective task duration fed to the
-        CPM engine.  Samples below ``_MIN_DURATION_HOURS`` are clamped.
+        1. ``mean_hours`` + ``std_hours``: method of moments;
+        2. ``p50_hours`` + ``p80_hours``: sigma from the 80th percentile;
+        3. ``p50_hours`` + ``p90_hours``: sigma from the 90th percentile;
+        4. ``p50_hours`` only: sigma 0.10 (nearly a point).
+
+        Args:
+            duration_dist: Stage D's ``duration_distribution``.
+
+        Returns:
+            A distribution in the scheduler's JSON form, with ``source``
+            saying where it came from.
         """
-        rng = np.random.default_rng(seed)
-        sd = duration_dist.get("sampling_distribution")
-        if sd and self.config.duration_sampling == "stage_d":
-            # Same distribution an injected engine would get (no lognormal refit).
-            draw = _engine.make_sampler(sd, rng)
-
-            def _sample_sd() -> float:
-                return max(draw() + permit_lead_hours, _MIN_DURATION_HOURS)
-
-            return _sample_sd
+        if self.config.duration_sampling == "stage_d":
+            sd = _engine.sampling_distribution_for(duration_dist)
+            if sd is not None:
+                try:
+                    _engine.make_sampler(sd, np.random.default_rng(0))
+                    return sd
+                except ValueError as exc:
+                    LOGGER.warning(
+                        "Stage E: Stage D's sampling_distribution cannot be sampled "
+                        "(%s); fitting a lognormal to its percentiles instead.", exc)
 
         p50 = max(
             duration_dist.get("p50_hours") or _MIN_DURATION_HOURS,
@@ -1214,23 +1309,51 @@ class ScheduleImpactAssessor:
             # Method-of-moments: Var[X] = (exp(σ²) - 1) · E[X]²
             sigma = math.sqrt(math.log(1.0 + (std / mean) ** 2))
             mu = math.log(mean) - sigma ** 2 / 2.0
+            basis = "mean_std"
         elif p80 is not None and p80 > p50:
             mu = math.log(p50)
-            sigma = (math.log(p80) - mu) / 0.8416
+            sigma = (math.log(p80) - mu) / _engine.Z80
+            basis = "p50_p80"
         elif p90 is not None and p90 > p50:
             mu = math.log(p50)
-            sigma = (math.log(p90) - mu) / 1.2816
+            sigma = (math.log(p90) - mu) / _engine.Z90
+            basis = "p50_p90"
         else:
             mu = math.log(p50)
             sigma = 0.10
-
+            basis = "p50_only"
         sigma = max(sigma, 0.01)  # safety floor against degenerate inputs
-        # rng is seeded above so audit replay and regression tests are
-        # reproducible (I6); seed is derived from run_id when not configured.
+        return {"type": "lognormal", "median": math.exp(mu), "sigma": sigma,
+                "source": f"stage_e_lognormal_fit:{basis}"}
+
+    def _build_duration_sampler(
+        self,
+        duration_dist: JsonDict,
+        permit_lead_hours: float = 0.0,
+        seed: Optional[int] = None,
+    ) -> Callable[[], float]:
+        """Return a callable that draws one duration sample (hours) per call.
+
+        Draws from :meth:`_sampled_distribution`.  ``permit_lead_hours`` is
+        added to every sample so that the approval overhead is always included
+        in the effective task duration fed to the CPM engine.  Samples below
+        ``_MIN_DURATION_HOURS`` are clamped.  The generator is seeded so audit
+        replay and regression tests are reproducible; the seed is derived from
+        ``run_id`` when not configured.
+
+        Args:
+            duration_dist: Stage D's ``duration_distribution``.
+            permit_lead_hours: Fixed overhead added to every sample.
+            seed: Seed for the random generator.
+
+        Returns:
+            A function of no arguments returning one sampled duration.
+        """
+        rng = np.random.default_rng(seed)
+        draw = _engine.make_sampler(self._sampled_distribution(duration_dist), rng)
 
         def _sample() -> float:
-            raw = rng.lognormal(mean=mu, sigma=sigma)
-            return max(raw + permit_lead_hours, _MIN_DURATION_HOURS)
+            return max(draw() + permit_lead_hours, _MIN_DURATION_HOURS)
 
         return _sample
 
@@ -1739,7 +1862,8 @@ class ScheduleImpactAssessor:
         }
 
     def _compute_confidence(
-        self, duration_dist: JsonDict, schedule_network: _ScheduleNetwork
+        self, duration_dist: JsonDict, schedule_network: _ScheduleNetwork,
+        samples_run: Optional[int] = None,
     ) -> float:
         """Overall confidence in this assessment.
 
@@ -1748,8 +1872,12 @@ class ScheduleImpactAssessor:
                 data_supported=0.9 / sme_informed=0.6 / low_confidence=0.3
             - Schedule data completeness (0.30): fraction of tasks with
               complete ES/EF/slack data in the LOGOS infoDict.
-            - Monte Carlo convergence (0.10): ratio of actual MC runs to
-              a baseline of 500 runs that signals reasonable convergence.
+            - Monte Carlo convergence (0.10): ratio of the samples actually
+              run (the engine's count when an engine was used; 3 for the
+              3-scenario proxy; 0 when nothing was sampled) to a baseline of
+              500 that signals reasonable convergence.
+
+        ``samples_run`` defaults to the configured run count (3 below 10).
         """
         tier = duration_dist.get("confidence_tier", "low_confidence")
         tier_score = _CONFIDENCE_SCORE.get(tier, 0.3)
@@ -1771,9 +1899,12 @@ class ScheduleImpactAssessor:
         # When monte_carlo_runs < 10 the deterministic 3-scenario proxy ran, not
         # a real MC, so convergence credit reflects the 3 scenarios actually used
         # rather than the configured (unused) run count.
-        effective_runs = (
-            self.config.monte_carlo_runs if self.config.monte_carlo_runs >= 10 else 3
-        )
+        if samples_run is not None:
+            effective_runs = samples_run
+        else:
+            effective_runs = (
+                self.config.monte_carlo_runs if self.config.monte_carlo_runs >= 10 else 3
+            )
         mc_convergence = min(1.0, effective_runs / 500.0)
 
         return round(
