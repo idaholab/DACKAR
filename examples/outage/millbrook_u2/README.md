@@ -95,7 +95,8 @@ rcp = u2.run_scenario("RCP1_SEAL_LEAK")
 rcp["recommendation"]["decision_status"]   # "ESCALATE"
 ```
 
-The RF-22 schedule (`rf22_schedule.json`) loads directly into the PRISM GUI.
+The RF-22 schedule (`rf22_schedule.json`) is in the LOGOS plan format, so it
+loads directly into the LOGOS scheduler and its graphical interface (PRISM).
 
 ## What the records look like
 

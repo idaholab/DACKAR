@@ -4,11 +4,12 @@ Shared fixtures for outage module tests.
 Production imports resolve via ``pythonpath = src`` in ``pytest.ini`` (the
 packages are ``dackar.outage.*``); no sys.path manipulation is needed for those.
 
-Demo modules: the two workflow demos live under ``examples/outage/`` (outside
-``src/``, matching ``examples/RCA/demos/``), so they are not importable as
-``dackar.outage.demos.*``.  This conftest puts each demo's own directory on
-``sys.path`` so ``test_orchestrator_e2e`` / ``test_wf2_pipeline`` can import them
-by bare module name (``demo_scenarios`` / ``demo_data`` / ``pipeline``) — the
+Demo modules: the two workflow demos and the Millbrook Unit 2 case live under
+``examples/outage/`` (outside ``src/``, matching ``examples/RCA/demos/``), so they
+are not importable as ``dackar.outage.demos.*``.  This conftest puts each one's
+own directory on ``sys.path`` so the end-to-end and Unit 2 tests can import them
+by bare module name (``demo_scenarios`` / ``demo_data`` / ``pipeline`` /
+``generate_dataset`` / ``millbrook_u2_case``) — the
 same way the companion demo notebooks do, and mirroring
 ``tests/RCA/scenario/conftest.py``.
 
