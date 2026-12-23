@@ -123,6 +123,13 @@ class TestFrequencyTrend:
         assert t["freq_slope"] == pytest.approx(1.0)
         assert "CX prep" in caplog.text
 
+    def test_missing_training_cycle_is_reported_once_per_call(self, caplog):
+        cycles = ["C0 prep", "C1 prep", "C2 prep"]
+        histories = {cid: _history([1, 2, 0]) for cid in ("X", "Y", "Z")}
+        with caplog.at_level("WARNING"):
+            TrendAnalysisService().compute(histories, cycles, ["C0", "C1", "CX"])
+        assert sum("CX prep" in r.getMessage() for r in caplog.records) == 1
+
     def test_one_training_cycle_has_no_trend(self):
         assert _trend(_history([2, 0]), 1)["freq_slope"] is None
 

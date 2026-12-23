@@ -527,8 +527,9 @@ class RecommendationSynthesizer:
                 "Management review required before action."
             )
             if no_evidence:
-                if reason != "no_analogs":
-                    conclusion += f" {no_analogs_phrase[0].upper()}{no_analogs_phrase[1:]} exist."
+                # The policy's reason text does not say which zero-analog case
+                # this is; the phrase below does, for every reason.
+                conclusion += f" {no_analogs_phrase[0].upper()}{no_analogs_phrase[1:]} exist."
                 conclusion += (
                     " The duration shown is a reference estimate only."
                     if _has_estimate(dist)

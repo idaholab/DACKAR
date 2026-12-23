@@ -101,10 +101,22 @@ def _stage_c(orch):
     )
 
 
+def _run(scenario):
+    result = dict(demo_scenarios.run_pipeline(scenario))
+    result["_activity"] = scenario["activity"]
+    return result
+
+
 @pytest.fixture(scope="module")
 def unit1_rcp():
     """Unit 1 RCP seal scenario, run with Stage C on (posture 'partial')."""
-    return demo_scenarios.run_pipeline(demo_scenarios.SCENARIO_RCP_SEAL)
+    return _run(demo_scenarios.SCENARIO_RCP_SEAL)
+
+
+@pytest.fixture(scope="module", params=["SCENARIO_RCP_SEAL", "SCENARIO_SNUBBER_EXT"])
+def unit1_scenario(request):
+    """Two Unit 1 scenarios with different decisions, run with Stage C on."""
+    return _run(getattr(demo_scenarios, request.param))
 
 
 def _with_posture(chain, posture):
@@ -119,7 +131,7 @@ def _options(r, chain, generator=None):
 
 
 def _activity(r):
-    return demo_scenarios.SCENARIO_RCP_SEAL["activity"]
+    return r["_activity"]
 
 
 def _ranking(options):
@@ -227,23 +239,23 @@ class TestConfidenceTierIndependent:
     @pytest.mark.parametrize("posture", [
         "supported", "partial", "weak", "contradicted", "contradicted_with_support",
         "insufficient_data", NOT_ASSESSED])
-    def test_same_tier_for_every_posture(self, unit1_rcp, posture):
-        chain = _with_posture(unit1_rcp["temporal"], posture)
-        options = _options(unit1_rcp, chain)
+    def test_same_tier_for_every_posture(self, unit1_scenario, posture):
+        r = unit1_scenario
+        chain = _with_posture(r["temporal"], posture)
+        options = _options(r, chain)
         rec = RecommendationSynthesizer().synthesize(
-            _activity(unit1_rcp), unit1_rcp["intake"], unit1_rcp["timeline"], chain,
-            unit1_rcp["analogs"], unit1_rcp["schedule"], options,
-            {"run_id": unit1_rcp["run_id"]})
-        expected = unit1_rcp["recommendation"]["executive_summary"]["confidence_tier"]
+            _activity(r), r["intake"], r["timeline"], chain,
+            r["analogs"], r["schedule"], options, {"run_id": r["run_id"]})
+        expected = r["recommendation"]["executive_summary"]["confidence_tier"]
         assert rec["executive_summary"]["confidence_tier"] == expected
 
-    def test_the_posture_does_reach_the_options(self, unit1_rcp):
+    def test_the_posture_does_reach_the_options(self, unit1_scenario):
         # Guards the test above: the postures must change what Stage G is
         # given (the option scores), or an unchanged tier would prove nothing.
         scores = set()
         for posture in ("supported", "weak", "insufficient_data", NOT_ASSESSED):
-            chain = _with_posture(unit1_rcp["temporal"], posture)
-            options = _options(unit1_rcp, chain)["options"]
+            chain = _with_posture(unit1_scenario["temporal"], posture)
+            options = _options(unit1_scenario, chain)["options"]
             scores.add(tuple(sorted((o["option_type"], o["risk_score"]) for o in options)))
         assert len(scores) > 1
 

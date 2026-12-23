@@ -137,9 +137,8 @@ ESCALATION_REASON_TEXT: Mapping[str, str] = {
         "risk is unquantified"
     ),
     "no_analogs": (
-        "no similar past jobs with a recorded duration exist, so the duration "
-        "cannot be estimated from evidence, and the work is not clearly off the "
-        "critical path"
+        "the duration cannot be estimated from similar past jobs, and the work "
+        "is not clearly off the critical path"
     ),
     "cp_drag_threshold": "critical-path drag exceeds the auto-escalation threshold",
     "escalate_option": "the recommended option is an explicit escalation",
@@ -151,5 +150,8 @@ def escalation_reason_text(reason: str, lco_status_value: str = "") -> str:
     """Map an escalation_reason code to a human-readable clause."""
     if reason.startswith("lco_clock_"):
         status = reason[len("lco_clock_"):]
+        if status not in LCO_FAIL_CLOSED_STATUSES:
+            return (f"an LCO action-level clock is running ('{status}'), so the work "
+                    "cannot simply be watched while it runs")
         return f"the LCO action-level clock is '{status}' and requires licensing review"
     return ESCALATION_REASON_TEXT.get(reason, ESCALATION_REASON_TEXT["unknown"])

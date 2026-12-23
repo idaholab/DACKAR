@@ -78,7 +78,8 @@ causal_score = (n_outages_with_degradation_cr / n_training_outages)
              × criticality_weight
 ```
 **Key output fields (per component):**
-- `causal_score` — [0, 2]; ≥ 1.5 → DATA-SUPPORTED, ≥ 0.5 → SME-INFORMED
+- `causal_score` — [0, 2]; ≥ 1.5 → DATA-SUPPORTED, ≥ 0.5 → SME-INFORMED, above 0 → MONITOR
+  (an escalating trend also gives SME-INFORMED; see the tier table below)
 - `n_training_outages`, `n_outages_with_degradation_cr`, `n_outages_with_emergent_activity`
 - `criticality_weight` — 2.0 if `safety_related` else 1.0
 

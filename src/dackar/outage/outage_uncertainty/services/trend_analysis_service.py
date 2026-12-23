@@ -111,6 +111,14 @@ class TrendAnalysisService:
         -------
         Dict mapping ``component_id`` → trend-profile dict.
         """
+        # A training cycle missing from cycle_order is the same for every
+        # component, so it is reported once per call, not once per component.
+        unordered = [f"{oid} prep" for oid in training_outages
+                     if f"{oid} prep" not in cycle_order]
+        if unordered:
+            LOGGER.warning(
+                "Trend analysis: training cycle(s) %s are not in cycle_order "
+                "and are ignored.", unordered)
         results: Dict[str, JsonDict] = {}
         for cid, history in component_histories.items():
             results[cid] = self._profile(
@@ -149,11 +157,6 @@ class TrendAnalysisService:
         # counted as the most recent cycle with no reports.
         rank = {c: i for i, c in enumerate(cycle_order)}
         t_cycles = [f"{oid} prep" for oid in training_outages]
-        unordered = [c for c in t_cycles if c not in rank]
-        if unordered:
-            LOGGER.warning(
-                "Trend analysis for %s: training cycle(s) %s are not in "
-                "cycle_order and are ignored.", component_id, unordered)
         t_cycles = sorted((c for c in t_cycles if c in rank), key=rank.__getitem__)
         half = len(t_cycles) // 2
         count_early = sum(deg_counts_by_cycle.get(c, 0) for c in t_cycles[:half])

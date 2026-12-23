@@ -3489,7 +3489,7 @@ class TestZeroAnalogRule:
             _intake_result(), _schedule_impact(criticality_label="critical"),
             option_type="insert_now", zero_analogs=True)
         assert reason == "no_analogs"
-        assert "no similar past jobs" in policy.escalation_reason_text(reason)
+        assert "similar past jobs" in policy.escalation_reason_text(reason)
         # More specific causes still come first.
         assert policy.escalation_reason(
             _intake_result(has_regulatory=True), {}, zero_analogs=True) == "regulatory_constraint"

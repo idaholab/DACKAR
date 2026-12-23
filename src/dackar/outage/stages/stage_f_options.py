@@ -93,17 +93,40 @@ _FLOAT_EPSILON = 1e-6
 # the unconstrained network, so option texts say so.
 _RC_METHOD = "resource_constrained_monte_carlo"
 
-# Plan milestones that are never real work to run in parallel with.
+# Plan milestones that are never real work to run in parallel with.  Ids are
+# compared after stripping spaces and ignoring case ("End", " END").
 _PLAN_MILESTONES = {"START", "END"}
+
+# A P80 / P90 delay at or below this is treated as none: it would print as
+# "0.0 h" in the texts, and is within the engine's sampling noise.
+_TAIL_EPSILON = 0.05
+
+
+def _is_plan_milestone(task: JsonDict) -> bool:
+    """True when a displaced task is one of the plan's START / END milestones.
+
+    Args:
+        task: A displaced task from Stage E.
+
+    Returns:
+        Whether its id, stripped and upper-cased, is START or END.
+    """
+    return str(task.get("task_id", "")).strip().upper() in _PLAN_MILESTONES
 
 
 def _tail_delays(cp_impact: JsonDict) -> Tuple[Optional[float], Optional[float]]:
     """P80 and P90 delay of the outage finish over the baseline, in hours.
 
-    Each is ``None`` when the percentile or the baseline is not given (for
-    example, the engine's P90 is not reached because samples cannot finish).
     The median delay is ``cp_drag_hours``; a job can have none at the median
     and still delay the outage in a fifth or a tenth of the samples.
+
+    Args:
+        cp_impact: Stage E's ``cp_impact`` block.
+
+    Returns:
+        ``(p80_delay, p90_delay)``, each at least 0.  Each is ``None`` when the
+        percentile or the baseline is not given (for example, the engine's
+        P90 is not reached because samples cannot finish).
     """
     base = cp_impact.get("baseline_cp_hours")
 
@@ -116,8 +139,55 @@ def _tail_delays(cp_impact: JsonDict) -> Tuple[Optional[float], Optional[float]]
     return delay("p80_cp_hours"), delay("p90_cp_hours")
 
 
+def _p80_unreached(cp_impact: JsonDict) -> bool:
+    """True when the engine reached the P50 finish but not the P80.
+
+    More than one resource-constrained sample in five could not finish, so
+    the P80 finish is unknown and cannot be shown not to move.
+
+    Args:
+        cp_impact: Stage E's ``cp_impact`` block.
+
+    Returns:
+        Whether the method is the resource-constrained engine, the P50 finish
+        (``estimated_new_cp_hours``) is known, and ``p80_cp_hours`` is null.
+    """
+    return (cp_impact.get("method") == _RC_METHOD
+            and not cp_impact.get("cp_impact_unavailable")
+            and cp_impact.get("estimated_new_cp_hours") is not None
+            and cp_impact.get("p80_cp_hours") is None)
+
+
+def _p80_moves(cp_impact: JsonDict) -> bool:
+    """True when the P80 finish moves, or the engine did not reach it.
+
+    Args:
+        cp_impact: Stage E's ``cp_impact`` block.
+
+    Returns:
+        Whether the P80 delay is above :data:`_TAIL_EPSILON`, or the P80 was
+        not reached (:func:`_p80_unreached`).
+    """
+    p80, _ = _tail_delays(cp_impact)
+    return (p80 is not None and p80 > _TAIL_EPSILON) or _p80_unreached(cp_impact)
+
+
+def _label_words(label: str) -> str:
+    """A criticality label for text: ``"near_critical"`` -> ``"near-critical"``."""
+    return str(label).replace("_", "-")
+
+
 def _float_words(cp_impact: JsonDict) -> str:
-    """'float', or 'float on the unconstrained network' when an engine gave the impact."""
+    """How to name the float in option texts.
+
+    Args:
+        cp_impact: Stage E's ``cp_impact`` block.
+
+    Returns:
+        ``"float"``, or ``"float on the unconstrained network"`` when the
+        resource-constrained engine gave the impact (float is then still
+        measured on the critical-path network).
+    """
     return ("float on the unconstrained network" if cp_impact.get("method") == _RC_METHOD
             else "float")
 
@@ -127,6 +197,16 @@ def _impact_clause(cp_impact: JsonDict, cp_drag_hours: float) -> str:
 
     "no critical-path impact" is said only when neither the median nor the
     P80 / P90 finish moves, so an option text never contradicts the tail.
+    Tail delays within :data:`_TAIL_EPSILON` of the median are not stated.
+
+    Args:
+        cp_impact: Stage E's ``cp_impact`` block.
+        cp_drag_hours: The median delay (``cp_drag_hours``), in hours.
+
+    Returns:
+        A lower-case clause, for example ``"no critical-path impact at the
+        median, but up to 79.0 h at P80 and 79.0 h at P90"``, or one saying
+        which percentile finish the engine did not reach.
     """
     p80, p90 = _tail_delays(cp_impact)
     if cp_drag_hours > _FLOAT_EPSILON:
@@ -134,15 +214,128 @@ def _impact_clause(cp_impact: JsonDict, cp_drag_hours: float) -> str:
     else:
         head = "no critical-path impact at the median"
     tail = [f"{d:.1f} h at {name}" for name, d in (("P80", p80), ("P90", p90))
-            if d is not None and d > cp_drag_hours + _FLOAT_EPSILON]
+            if d is not None and d > cp_drag_hours + _TAIL_EPSILON]
     if tail:
         return f"{head}, but up to {' and '.join(tail)}"
+    if _p80_unreached(cp_impact):
+        return f"{head}; the P80 and P90 finishes were not reached, so the tail is unknown"
     if p90 is None and cp_impact.get("p90_cp_hours") is None and cp_impact.get(
             "estimated_new_cp_hours") is not None and cp_impact.get("method") == _RC_METHOD:
         return f"{head}; the P90 finish was not reached, so the tail is unknown"
     if cp_drag_hours > _FLOAT_EPSILON:
         return f"{cp_drag_hours:.1f} h critical-path impact"
     return "no critical-path impact"
+
+def _defer_within_infeasibility(
+    intake_result: JsonDict,
+    cp_impact: JsonDict,
+    room: Optional[float],
+    stage_label: str,
+) -> Optional[str]:
+    """Why the work cannot be deferred within the outage, or ``None``.
+
+    The rules are listed in
+    :meth:`InsertionOptionGenerator._generate_defer_within_outage`.
+
+    Args:
+        intake_result: Stage A's intake result (LCO clock, regulatory flag).
+        cp_impact: Stage E's ``cp_impact`` block.
+        room: Float left on the path after insertion, in hours (``None`` when
+            unknown).
+        stage_label: Stage E's criticality label for the work.
+
+    Returns:
+        The infeasibility reason, or ``None`` when the option is feasible.
+    """
+    active_lco = _policy.is_lco_active(intake_result) or bool(
+        intake_result.get("has_regulatory_constraint")
+        and _policy.lco_status(intake_result) not in {"", "not_applicable"}
+    )
+    p80_delay, _ = _tail_delays(cp_impact)
+    if active_lco:
+        return ("Active LCO entry is in effect — the work cannot wait for a "
+                "later window in the outage.")
+    if cp_impact.get("cp_impact_unavailable") or room is None:
+        return ("The float left on the path after insertion is unknown, so a "
+                "later window that does not extend the outage cannot be identified.")
+    if room <= _FLOAT_EPSILON:
+        return ("No float is left on the path after insertion — any later start "
+                "would extend the outage.")
+    if stage_label == "critical":
+        # Stage E can mark the work critical despite float on the path (the
+        # resource-constrained engine raises criticality when crew contention
+        # moves the finish).  A later start cannot then be shown to avoid it.
+        return ("Stage E reports that this work extends the outage even with "
+                "float on its path, so a later window cannot be shown to avoid it.")
+    if p80_delay is not None and p80_delay > _TAIL_EPSILON:
+        return (f"With the work inserted, the outage finish moves by {p80_delay:.1f} h "
+                f"at P80 (in at least one sample in five), although "
+                f"{_float_words(cp_impact)} remains on its path, so a later window "
+                "cannot be shown to avoid it.")
+    if _p80_unreached(cp_impact):
+        return ("With the work inserted, the P80 outage finish was not reached (more "
+                "than one resource-constrained sample in five could not finish), so "
+                "a later window cannot be shown to avoid extending the outage.")
+    return None
+
+
+def _defer_within_placement(
+    insertion_point: JsonDict,
+    resource_conflicts: List[JsonDict],
+    room: float,
+    float_words: str,
+    cp_clause: str,
+) -> Tuple[str, List[JsonDict], float]:
+    """Where a feasible deferral within the outage starts, and its text.
+
+    When the float is large enough to start the work after the last
+    resource-conflict window ends, those conflicts are cleared.  Every
+    conflict needs a readable window end: one that cannot be read could last
+    past any later start, so the conflicts are then kept.
+
+    Args:
+        insertion_point: Stage E's insertion point (``proposed_start``).
+        resource_conflicts: Stage E's conflicts over the insertion window.
+        room: Float left on the path after insertion, in hours (positive).
+        float_words: How to name the float (:func:`_float_words`).
+        cp_clause: The outage-finish clause (:func:`_impact_clause`).
+
+    Returns:
+        ``(rationale, conflicts_left, shift_hours)``.
+    """
+    shift = 0.0
+    start = _parse_dt(insertion_point.get("proposed_start"))
+    window_known = True
+    if resource_conflicts:
+        ends = [_parse_dt(c.get("window_end")) for c in resource_conflicts]
+        window_known = start is not None and all(e is not None for e in ends)
+        if window_known:
+            shift = max(0.0, (max(ends) - start).total_seconds() / 3600.0)
+    if resource_conflicts and not window_known:
+        return (
+            f"Defer within the outage — schedule the work later in this "
+            f"outage, within the {room:.1f} h of {float_words} left on its path; "
+            f"{cp_clause}. The resource-conflict window cannot be read, so "
+            f"the conflict(s) remain.",
+            resource_conflicts, shift)
+    if resource_conflicts and shift <= room + _FLOAT_EPSILON:
+        return (
+            f"Defer within the outage — start the work at least {shift:.1f} h "
+            f"later, after the resource-conflict window, within the "
+            f"{room:.1f} h of {float_words} left on its path; {cp_clause}.",
+            [], shift)
+    if resource_conflicts:
+        return (
+            f"Defer within the outage — the {room:.1f} h of {float_words} left on "
+            f"its path is not enough to move past the {shift:.1f} h "
+            f"resource-conflict window; the conflict(s) remain.",
+            resource_conflicts, room)
+    return (
+        f"Defer within the outage — schedule the work later in this "
+        f"outage, within the {room:.1f} h of {float_words} left on its path; "
+        f"{cp_clause}.",
+        resource_conflicts, shift)
+
 
 # Regulatory driver types that prohibit deferral.
 # Must match the driver_type enum in activity_intake_result.json.
@@ -578,6 +771,20 @@ class InsertionOptionGenerator:
                 + ("" if impact == "no critical-path impact" else f"; {impact}")
                 + ". Monitor closely."
             )
+        elif criticality_label == "unknown":
+            # Stage E could not label the work (its impact is unavailable):
+            # neither the float consumed nor the drag can be stated.
+            rationale = (
+                "Insert now — the work's criticality is unknown, so the float it "
+                "consumes and its critical-path impact cannot be stated."
+            )
+        elif _p80_moves(cp_impact):
+            # Non-critical on float, but the outage finish moves in the tail.
+            rationale = (
+                f"Insert now — non-critical at the median; {float_consumed:.1f} h "
+                f"{_float_words(cp_impact)} consumed, "
+                f"{_impact_clause(cp_impact, cp_drag_hours)}."
+            )
         else:
             impact = _impact_clause(cp_impact, cp_drag_hours)
             rationale = (
@@ -684,17 +891,21 @@ class InsertionOptionGenerator:
 
         The work is still done in this outage, but later: it moves into the
         float left on its path after insertion (Stage E's
-        ``remaining_float_after``), so the critical path is not extended.
+        ``remaining_float_after``).  The option carries Stage E's median drag
+        (never less than inserting now), and is ruled out when the P80 outage
+        finish moves.
 
         Feasibility:
           * the float after insertion must be known and positive — with no float
             (or CP impact unavailable) any later start extends the outage;
           * Stage E must not label the work critical: with the crew-aware
             engine the work can be critical while float remains on its path;
-          * the P80 finish must not move: if the work delays the outage in at
-            least one sample in five, a later start cannot be shown to avoid
-            it.  A delay only at P90 (or a P90 not reached) leaves the option
-            feasible but near-critical, with the delay stated;
+          * the P80 finish must not move, and must have been reached: if the
+            work delays the outage in at least one sample in five, or more
+            than one sample in five could not finish, a later start cannot be
+            shown to avoid it.  A delay only at P90 (or a P90 not reached)
+            leaves the option feasible but near-critical, with the delay
+            stated;
           * an active LCO clock means the work cannot wait (same gate as
             defer_to_post_outage).
         Safety-related work is NOT blocked: it is still repaired before restart.
@@ -702,8 +913,9 @@ class InsertionOptionGenerator:
         Downstream resource conflicts: Stage E reports conflicts over the
         proposed insertion window.  When the float is large enough to start the
         work after the last conflict window ends, those conflicts are cleared;
-        otherwise, or when a window end cannot be read, they stay on the option.  Crew availability at the later start
-        is not re-assessed by Stage E, and the option says so in its assumptions.
+        otherwise, or when a window end cannot be read, they stay on the
+        option.  Crew availability at the later start is not re-assessed by
+        Stage E, and the option says so in its assumptions.
 
         Hold-point conflicts are checked in _check_regulatory_clearance.
         """
@@ -718,54 +930,15 @@ class InsertionOptionGenerator:
         room = float(room) if room is not None else None
         cp_drag_hours = float(cp_impact.get("cp_drag_hours") or 0.0)
         stage_label = float_analysis.get("criticality_label", "unknown")
-        p80_delay, p90_delay = _tail_delays(cp_impact)
+        _, p90_delay = _tail_delays(cp_impact)
         float_words = _float_words(cp_impact)
-
-        active_lco = _policy.is_lco_active(intake_result) or bool(
-            intake_result.get("has_regulatory_constraint")
-            and _policy.lco_status(intake_result) not in {"", "not_applicable"}
-        )
 
         dist = analogs.get("duration_distribution") or {}
         confidence = _tier_confidence(dist.get("confidence_tier"))
 
-        feasible = True
-        infeasibility_reason: Optional[str] = None
-        if active_lco:
-            feasible = False
-            infeasibility_reason = (
-                "Active LCO entry is in effect — the work cannot wait for a "
-                "later window in the outage."
-            )
-        elif cp_impact.get("cp_impact_unavailable") or room is None:
-            feasible = False
-            infeasibility_reason = (
-                "The float left on the path after insertion is unknown, so a "
-                "later window that does not extend the outage cannot be identified."
-            )
-        elif room <= _FLOAT_EPSILON:
-            feasible = False
-            infeasibility_reason = (
-                "No float is left on the path after insertion — any later start "
-                "would extend the outage."
-            )
-        elif stage_label == "critical":
-            # Stage E can mark the work critical despite float on the path
-            # (the resource-constrained engine raises criticality when crew
-            # contention moves the finish).  A later start cannot then be shown
-            # to avoid the extension.
-            feasible = False
-            infeasibility_reason = (
-                "Stage E reports that this work extends the outage even with "
-                "float on its path, so a later window cannot be shown to avoid it."
-            )
-        elif p80_delay is not None and p80_delay > _FLOAT_EPSILON:
-            feasible = False
-            infeasibility_reason = (
-                f"With the work inserted, the outage finish moves by {p80_delay:.1f} h "
-                f"at P80 (in at least one sample in five), although {float_words} "
-                "remains on its path, so a later window cannot be shown to avoid it."
-            )
+        infeasibility_reason = _defer_within_infeasibility(
+            intake_result, cp_impact, room, stage_label)
+        feasible = infeasibility_reason is None
 
         assumptions = [
             "Work is completed later in this outage, before restart.",
@@ -780,49 +953,14 @@ class InsertionOptionGenerator:
         cp_clause = _impact_clause(cp_impact, cp_drag_hours)
         if cp_clause == f"{cp_drag_hours:.1f} h critical-path impact":
             cp_clause += ", as for inserting now"
-        tail_risk = (p90_delay is not None and p90_delay > _FLOAT_EPSILON) or (
+        tail_risk = (p90_delay is not None and p90_delay > _TAIL_EPSILON) or (
             "tail is unknown" in cp_clause)
         if not feasible:
             rationale = "Defer within the outage — not possible: " + infeasibility_reason
             criticality_label = stage_label
         else:
-            start = _parse_dt(insertion_point.get("proposed_start"))
-            window_known = True
-            if resource_conflicts:
-                # Every conflict needs a readable window end: one that cannot
-                # be read could last past any later start, so the conflicts
-                # are kept rather than cleared on a guess.
-                ends = [_parse_dt(c.get("window_end")) for c in resource_conflicts]
-                window_known = start is not None and all(e is not None for e in ends)
-                if window_known:
-                    shift = max(0.0, (max(ends) - start).total_seconds() / 3600.0)
-            if resource_conflicts and not window_known:
-                rationale = (
-                    f"Defer within the outage — schedule the work later in this "
-                    f"outage, within the {room:.1f} h of {float_words} left on its path; "
-                    f"{cp_clause}. The resource-conflict window cannot be read, so "
-                    f"the conflict(s) remain."
-                )
-            elif resource_conflicts and shift <= room + _FLOAT_EPSILON:
-                conflicts_after = []
-                rationale = (
-                    f"Defer within the outage — start the work at least {shift:.1f} h "
-                    f"later, after the resource-conflict window, within the "
-                    f"{room:.1f} h of {float_words} left on its path; {cp_clause}."
-                )
-            elif resource_conflicts:
-                rationale = (
-                    f"Defer within the outage — the {room:.1f} h of {float_words} left on "
-                    f"its path is not enough to move past the {shift:.1f} h "
-                    f"resource-conflict window; the conflict(s) remain."
-                )
-                shift = room
-            else:
-                rationale = (
-                    f"Defer within the outage — schedule the work later in this "
-                    f"outage, within the {room:.1f} h of {float_words} left on its path; "
-                    f"{cp_clause}."
-                )
+            rationale, conflicts_after, shift = _defer_within_placement(
+                insertion_point, resource_conflicts, room, float_words, cp_clause)
             remaining = room - shift
             # Never less critical than Stage E's own label.
             criticality_label = (
@@ -985,13 +1123,23 @@ class InsertionOptionGenerator:
         parallel_candidates = [
             t for t in displaced_tasks
             if t.get("criticality_label") == "non_critical"
-            and str(t.get("task_id", "")).upper() not in _PLAN_MILESTONES
+            and not _is_plan_milestone(t)
             and t.get("discipline") != emergent_discipline
             and not t.get("has_regulatory_constraint", False)
         ]
+        cp_impact = schedule_impact.get("cp_impact") or {}
 
-        # Only viable when non-critical (has float) or parallel candidates exist
+        # Only viable when non-critical (has float) or parallel candidates exist.
+        # With an unknown label nothing about the float or the impact can be
+        # stated, so no parallel window is offered.
+        if criticality_label == "unknown":
+            return []
         if criticality_label == "critical" and not parallel_candidates:
+            return []
+        # Without displaced tasks to pair with, the option rests on the job's
+        # own float absorbing the work; that cannot be claimed when the P80
+        # outage finish moves (or was not reached).
+        if not parallel_candidates and _p80_moves(cp_impact):
             return []
 
         # Crew conflict check: if all resource conflicts are hard crew conflicts,
@@ -1008,6 +1156,7 @@ class InsertionOptionGenerator:
                 f"Crew conflict on required skill(s): {skills} prevents parallel execution."
             )
 
+        impact = _impact_clause(cp_impact, float(cp_impact.get("cp_drag_hours") or 0.0))
         if parallel_candidates:
             task_names = ", ".join(
                 t.get("task_name", t.get("task_id", "?"))
@@ -1016,16 +1165,20 @@ class InsertionOptionGenerator:
             rationale = (
                 f"Execute in parallel with non-critical task(s): {task_names}. "
                 "Different discipline avoids crew conflict."
+                + ("" if impact == "no critical-path impact" else f" Outage finish: {impact}.")
             )
-        cp_impact = schedule_impact.get("cp_impact") or {}
-        if not parallel_candidates:
-            impact = _impact_clause(cp_impact, float(cp_impact.get("cp_drag_hours") or 0.0))
+        elif impact == "no critical-path impact":
             rationale = (
                 "Execute in parallel during available float window. "
-                f"Activity is {criticality_label} — {_float_words(cp_impact)} absorbs "
-                "concurrent execution"
-                + ("" if impact == "no critical-path impact" else f"; {impact}")
-                + "."
+                f"Activity is {_label_words(criticality_label)} — "
+                f"{_float_words(cp_impact)} absorbs concurrent execution."
+            )
+        else:
+            # The finish still moves (at the median or the P90): do not claim
+            # the float absorbs the work.
+            rationale = (
+                "Execute in parallel during available float window. "
+                f"Activity is {_label_words(criticality_label)}; {impact}."
             )
 
         cp_drag = float(cp_impact.get("cp_drag_hours") or 0.0) * 0.5  # parallel halves effective drag
@@ -1124,11 +1277,27 @@ class InsertionOptionGenerator:
         criticality_label: str = float_analysis.get("criticality_label", "critical")
 
         decision_delay_hours: float = self.config.escalate_decision_delay_hours
+        # Lead with the actual cause: the option is also generated under the
+        # fail-closed policy, when the drag is below the threshold or unknown.
+        if cp_impact.get("cp_impact_unavailable"):
+            lead = (
+                "Critical-path impact could not be computed, so schedule risk is "
+                "unquantified — escalate to outage management for a decision. "
+            )
+        elif cp_drag_hours > self.config.escalate_if_cp_drag_exceeds_hours:
+            lead = (
+                f"CP drag ({cp_drag_hours:.1f} h) exceeds the "
+                f"{self.config.escalate_if_cp_drag_exceeds_hours:.0f} h threshold — "
+                "escalate to outage management for schedule re-baseline decision. "
+            )
+        else:
+            lead = (
+                "The fail-closed regulatory / LCO policy requires a management "
+                "decision — escalate to outage management. "
+            )
         rationale = (
-            f"CP drag ({cp_drag_hours:.1f} h) exceeds the "
-            f"{self.config.escalate_if_cp_drag_exceeds_hours:.0f} h threshold — "
-            "escalate to outage management for schedule re-baseline decision. "
-            "This option does not resolve the underlying activity; it initiates "
+            lead
+            + "This option does not resolve the underlying activity; it initiates "
             f"the management review process. A decision latency of "
             f"{decision_delay_hours:.1f} h is included in the cost estimate to "
             "reflect outage time consumed while awaiting approval."

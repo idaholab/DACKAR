@@ -40,7 +40,7 @@ def _decide(ha, option_type="insert_now", criticality_label="non_critical", **in
         schedule_impact_assessment=_schedule_impact(criticality_label=criticality_label))
 
 
-class TestZ1OnePredicate:
+class TestOnePredicate:
 
     @pytest.mark.parametrize("option_type", ["insert_now", "defer_to_post_outage"])
     def test_analogs_without_durations_never_proceed_or_defer(self, option_type):
@@ -82,7 +82,7 @@ class TestZ1OnePredicate:
         assert "duration_reference_only" not in summary
 
 
-class TestZ2RunningLcoClock:
+class TestRunningLcoClock:
 
     @pytest.mark.parametrize("status", ["normal", "urgent", "critical", "expired", "unknown"])
     def test_any_running_clock_escalates(self, status):
@@ -100,15 +100,23 @@ class TestZ2RunningLcoClock:
         summary = _synth()._build_executive_summary(
             "ESCALATE", _option("insert_now"), "low_confidence", [],
             _zero_analogs_without_flag(), _schedule_impact(), intake_result=intake)
-        assert "LCO action-level clock is 'normal'" in summary["primary_conclusion"]
-        assert "No similar past jobs exist." in summary["primary_conclusion"]
+        conclusion = summary["primary_conclusion"]
+        assert "an LCO action-level clock is running ('normal')" in conclusion
+        assert "cannot simply be watched" in conclusion
+        assert "requires licensing review" not in conclusion
+        assert "No similar past jobs exist." in conclusion
+
+    @pytest.mark.parametrize("status", ["urgent", "critical", "expired", "unknown"])
+    def test_a_fail_closed_clock_keeps_the_licensing_text(self, status):
+        text = policy.escalation_reason_text(f"lco_clock_{status}")
+        assert text == f"the LCO action-level clock is '{status}' and requires licensing review"
 
     def test_with_analogs_a_normal_clock_is_unchanged(self):
         # Outside the zero-analog rule a 'normal' clock does not fail closed.
         assert _decide(_analogs(analog_count=5), lco_clock_status="normal") == "PROCEED"
 
 
-class TestZ4DeferWithinConclusion:
+class TestDeferWithinConclusion:
 
     def _conclusion(self, cp_impact_hours):
         return _synth()._build_executive_summary(
@@ -148,3 +156,22 @@ class TestExplicitEscalationReason:
             _zero_analogs_without_flag(), _schedule_impact(criticality_label="critical"),
             intake_result=_intake_result())["primary_conclusion"]
         assert "not clearly off the critical path" in text
+
+
+class TestZeroAnalogReasonWording:
+    """The escalation states which zero-analog case it is, in Stage G's words."""
+
+    def _conclusion(self, ha):
+        summary = _synth()._build_executive_summary(
+            "ESCALATE", _option("insert_now"), "low_confidence", [], ha,
+            _schedule_impact(criticality_label="critical"), intake_result=_intake_result())
+        return summary["primary_conclusion"]
+
+    def test_none_found(self):
+        conclusion = self._conclusion(_zero_analogs_without_flag())
+        assert "No similar past jobs exist." in conclusion
+        assert "recorded duration" not in conclusion
+
+    def test_found_without_durations(self):
+        conclusion = self._conclusion(_found_without_durations())
+        assert "No similar past jobs with a recorded duration exist." in conclusion

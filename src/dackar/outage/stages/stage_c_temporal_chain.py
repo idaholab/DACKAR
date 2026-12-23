@@ -113,6 +113,54 @@ NOT_ASSESSED = "not_assessed"
 """Causal posture of a chain built without running Stage C."""
 
 
+def parse_activity_interval(
+    emergent_activity: JsonDict,
+) -> Tuple[Tuple[Optional[str], Optional[str]], bool]:
+    """Extract the temporal interval of the emergent activity.
+
+    Priority for start: actual_start > detection_timestamp > planned_start.
+    Priority for end: actual_finish > planned_finish > (start + planned_duration).
+
+    Args:
+        emergent_activity: The intake record.
+
+    Returns:
+        ``((start_iso, end_iso), is_point_event)``.  ``is_point_event`` is
+        True when only a start is known (no planned duration or finish), so
+        the interval collapses to a point for Allen relation purposes.
+    """
+    start_iso: Optional[str] = (
+        emergent_activity.get("actual_start")
+        or emergent_activity.get("detection_timestamp")
+        or emergent_activity.get("planned_start")
+    )
+    end_iso: Optional[str] = (
+        emergent_activity.get("actual_finish")
+        or emergent_activity.get("planned_finish")
+    )
+
+    # Try to derive end from planned duration before deciding on is_point.
+    # is_point_event=True only when truly no duration information is available.
+    if not end_iso and start_iso:
+        planned_hours = emergent_activity.get("planned_duration_hours")
+        if planned_hours:
+            try:
+                dt_start = _parse_dt(start_iso)
+                if dt_start is not None:
+                    end_iso = (
+                        dt_start + timedelta(hours=float(planned_hours))
+                    ).isoformat()
+            except (ValueError, TypeError):
+                pass
+
+    # Collapse to point only if still no end can be determined
+    is_point = not end_iso
+    if not end_iso:
+        end_iso = start_iso
+
+    return (start_iso, end_iso), is_point
+
+
 def not_assessed_chain(
     emergent_activity: JsonDict,
     component_event_timeline: JsonDict,
@@ -138,7 +186,7 @@ def not_assessed_chain(
         ``provenance.stage_c_enabled`` False.
     """
     run_id: str = run_context["run_id"]
-    (start, end), is_point = TemporalChainScorer()._parse_activity_interval(emergent_activity)
+    (start, end), is_point = parse_activity_interval(emergent_activity)
     return {
         "activity_id": emergent_activity["activity_id"],
         "run_id": run_id,
@@ -303,47 +351,8 @@ class TemporalChainScorer:
     def _parse_activity_interval(
         self, emergent_activity: JsonDict
     ) -> Tuple[Tuple[Optional[str], Optional[str]], bool]:
-        """Extract the temporal interval of the emergent activity.
-
-        Returns ((start_iso, end_iso), is_point_event).
-
-        is_point_event=True when only a detection timestamp is known (no
-        planned duration or actual start/finish), indicating the interval
-        collapses to a point for Allen relation purposes.
-
-        Priority for start: actual_start > detection_timestamp > planned_start.
-        Priority for end: actual_finish > planned_finish > (start + planned_duration).
-        """
-        start_iso: Optional[str] = (
-            emergent_activity.get("actual_start")
-            or emergent_activity.get("detection_timestamp")
-            or emergent_activity.get("planned_start")
-        )
-        end_iso: Optional[str] = (
-            emergent_activity.get("actual_finish")
-            or emergent_activity.get("planned_finish")
-        )
-
-        # Try to derive end from planned duration before deciding on is_point.
-        # is_point_event=True only when truly no duration information is available.
-        if not end_iso and start_iso:
-            planned_hours = emergent_activity.get("planned_duration_hours")
-            if planned_hours:
-                try:
-                    dt_start = _parse_dt(start_iso)
-                    if dt_start is not None:
-                        end_iso = (
-                            dt_start + timedelta(hours=float(planned_hours))
-                        ).isoformat()
-                except (ValueError, TypeError):
-                    pass
-
-        # Collapse to point only if still no end can be determined
-        is_point = not end_iso
-        if not end_iso:
-            end_iso = start_iso
-
-        return (start_iso, end_iso), is_point
+        """Extract the temporal interval; see :func:`parse_activity_interval`."""
+        return parse_activity_interval(emergent_activity)
 
     def _score_event_link(
         self,
