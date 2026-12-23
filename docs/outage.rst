@@ -50,6 +50,10 @@ under ``src/dackar/outage``:
      - Duration-uncertainty and schedule-risk analysis (domain models,
        preprocessing, retrieval, schedule-risk, services, uncertainty and
        visualization submodules).
+   * - ``evaluation``
+     - Backtests: ``backtest_analogs`` replays a history in outage order and
+       scores Stage D's duration forecasts (coverage, pinball loss, P50 error,
+       analog precision).
    * - ``validators``
      - Validation of pipeline inputs and outputs.
 
@@ -63,12 +67,29 @@ The ``stages`` package implements the unexpected-activity analysis pipeline:
 - **B. KG + timeline** (``stage_b_kg_timeline``) — build knowledge-graph
   context and the schedule timeline.
 - **C. Temporal chain** (``stage_c_temporal_chain``) — assemble the temporal
-  chain of activities and precursors.
+  chain of activities and precursors.  Off by default
+  (``OutageOrchestratorConfig.run_temporal_chain = False``): causal attribution
+  from CR/WO timing is not reliable enough on plant data, so downstream stages
+  receive an empty chain with posture ``not_assessed``, which option scoring
+  treats as neutral.
 - **D. Analogs** (``stage_d_analogs``) — retrieve analogous historical
-  activities.
+  activities.  Percentiles use the weighted Weibull plotting position by
+  default (``HistoricalAnalogConfig.quantile_method``).  With equal weights a
+  P80 then covers about 80% of new jobs from 4 analogs and a P90 about 90%
+  from 9; with fewer, the estimate is the largest analog.
+  ``build_analog_retriever(history)``
+  assembles a retriever over history records, with token-overlap or BM25
+  (``lexical="bm25"``) text similarity, and
+  ``dackar.outage.evaluation.backtest_analogs`` replays a history in outage
+  order to score the resulting forecasts.
 - **E. Schedule** (``stage_e_schedule``) — schedule-network / critical-path and
   Monte-Carlo schedule analysis.
-- **F. Options** (``stage_f_options``) — generate candidate response options.
+- **F. Options** (``stage_f_options``) — generate candidate response options:
+  insert now, defer within the outage, defer to post-outage, contingency buffer,
+  parallel execution, scope reduction and escalate.  Deferral within the outage
+  moves the work into the float left on its path; it is ruled out when no float
+  is left or an LCO clock is running, and blocked by a hold point or when the
+  insertion displaces a task with a regulatory constraint.
 - **G. Recommendation** (``stage_g_recommendation``) — rank options and produce
   the recommendation.
 

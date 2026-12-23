@@ -3,7 +3,7 @@ Stage F — Insertion Option Generator.
 
 Responsibilities:
     1. Generate a candidate set of options for handling the emergent activity
-       (insert_now, defer_to_post_outage, pre_outage_staging,
+       (insert_now, defer_to_post_outage, defer_within_outage, pre_outage_staging,
        add_contingency_buffer, parallel_execution, scope_reduction,
        escalate_to_management).
     2. Assess feasibility of each option (resource availability, dependency
@@ -50,6 +50,7 @@ JsonDict = Dict[str, Any]
 # Option type constants
 _INSERT_NOW = "insert_now"
 _DEFER = "defer_to_post_outage"
+_DEFER_IN_OUTAGE = "defer_within_outage"
 _PRE_STAGE = "pre_outage_staging"
 _CONTINGENCY = "add_contingency_buffer"
 _PARALLEL = "parallel_execution"
@@ -71,7 +72,17 @@ _W_URGENCY = 0.20
 _W_COST = 0.10
 
 # Non-action option types — for these, high causal urgency increases risk
-_NON_ACTION_TYPES = {_DEFER, _ESCALATE}
+_NON_ACTION_TYPES = {_DEFER, _DEFER_IN_OUTAGE, _ESCALATE}
+
+# Regulatory driver types that prohibit deferral WITHIN the outage (D.13).
+# Work deferred within the outage is still completed before restart, so the
+# "complete this outage" constraints (TS surveillance, NRC commitment, license
+# basis inspection) do not block it; a hold point does, because the outage
+# cannot pass the hold point until this work is done.
+_IN_OUTAGE_DEFER_PROHIBITED_TYPES = {"hold_point"}
+
+# Float (hours) below which an in-outage deferral has no room to move.
+_FLOAT_EPSILON = 1e-6
 
 # Regulatory driver types that prohibit deferral.
 # Must match the driver_type enum in activity_intake_result.json.
@@ -108,6 +119,9 @@ _POSTURE_TO_URGENCY: Dict[str, float] = {
     "partial":                  0.50,   # moderate evidence
     "weak":                     0.20,
     "insufficient_data":        0.40,   # neutral
+    "not_assessed":             0.50,   # Stage C off (default): the urgency term
+                                        # is identical for action and non-action
+                                        # options, so it cannot change the ranking
 }
 
 
@@ -115,8 +129,8 @@ _POSTURE_TO_URGENCY: Dict[str, float] = {
 class InsertionOptionConfig:
     """Configuration for Stage F."""
 
-    max_options: int = 6
-    """Maximum options to generate."""
+    max_options: int = 7
+    """Maximum options to generate (one per built-in option type)."""
 
     include_infeasible_options: bool = True
     """Retain infeasible options with feasible=False and an infeasibility_reason
@@ -258,6 +272,12 @@ class InsertionOptionGenerator:
             )
         )
         candidates.append(
+            self._generate_defer_within_outage(
+                emergent_activity, intake_result, schedule_impact_assessment,
+                historical_analogs,
+            )
+        )
+        candidates.append(
             self._generate_contingency_buffer(
                 emergent_activity, schedule_impact_assessment, historical_analogs
             )
@@ -315,7 +335,7 @@ class InsertionOptionGenerator:
         # Check regulatory clearance for each option
         for option in candidates:
             cleared, block_reason = self._check_regulatory_clearance(
-                option, regulatory_drivers
+                option, regulatory_drivers, schedule_impact_assessment
             )
             option["regulatory_cleared"] = cleared
             option["regulatory_block_reason"] = block_reason
@@ -384,7 +404,7 @@ class InsertionOptionGenerator:
                 emergent_activity, schedule_impact_assessment, intake_result=intake_result
             )
             cleared, block_reason = self._check_regulatory_clearance(
-                fallback, regulatory_drivers
+                fallback, regulatory_drivers, schedule_impact_assessment
             )
             fallback["regulatory_cleared"] = cleared
             fallback["regulatory_block_reason"] = block_reason
@@ -586,6 +606,158 @@ class InsertionOptionGenerator:
             confidence=0.85,
             resource_conflicts=[],
         )
+
+    def _generate_defer_within_outage(
+        self,
+        emergent_activity: JsonDict,
+        intake_result: JsonDict,
+        schedule_impact: JsonDict,
+        analogs: JsonDict,
+    ) -> JsonDict:
+        """Generate the defer_within_outage option (D.13, paper section 4.5).
+
+        The work is still done in this outage, but later: it moves into the
+        float left on its path after insertion (Stage E's
+        ``remaining_float_after``), so the critical path is not extended.
+
+        Feasibility:
+          * the float after insertion must be known and positive — with no float
+            (or CP impact unavailable) any later start extends the outage;
+          * an active LCO clock means the work cannot wait (same gate as
+            defer_to_post_outage).
+        Safety-related work is NOT blocked: it is still repaired before restart.
+
+        Downstream resource conflicts: Stage E reports conflicts over the
+        proposed insertion window.  When the float is large enough to start the
+        work after the last conflict window ends, those conflicts are cleared;
+        otherwise they stay on the option.  Crew availability at the later start
+        is not re-assessed by Stage E, and the option says so in its assumptions.
+
+        Hold-point conflicts are checked in _check_regulatory_clearance.
+        """
+        float_analysis = schedule_impact.get("float_analysis") or {}
+        cp_impact = schedule_impact.get("cp_impact") or {}
+        insertion_point = schedule_impact.get("insertion_point") or {}
+        resource_conflicts = list(schedule_impact.get("resource_conflicts") or [])
+
+        room = float_analysis.get("remaining_float_after")
+        if room is None:
+            room = float_analysis.get("remaining_float_after_hours")
+        room = float(room) if room is not None else None
+        cp_drag_hours = float(cp_impact.get("cp_drag_hours") or 0.0)
+        stage_label = float_analysis.get("criticality_label", "unknown")
+
+        active_lco = _policy.is_lco_active(intake_result) or bool(
+            intake_result.get("has_regulatory_constraint")
+            and _policy.lco_status(intake_result) not in {"", "not_applicable"}
+        )
+
+        dist = analogs.get("duration_distribution") or {}
+        confidence = _tier_confidence(dist.get("confidence_tier"))
+
+        feasible = True
+        infeasibility_reason: Optional[str] = None
+        if active_lco:
+            feasible = False
+            infeasibility_reason = (
+                "Active LCO entry is in effect — the work cannot wait for a "
+                "later window in the outage."
+            )
+        elif cp_impact.get("cp_impact_unavailable") or room is None:
+            feasible = False
+            infeasibility_reason = (
+                "The float left on the path after insertion is unknown, so a "
+                "later window that does not extend the outage cannot be identified."
+            )
+        elif room <= _FLOAT_EPSILON:
+            feasible = False
+            infeasibility_reason = (
+                "No float is left on the path after insertion — any later start "
+                "would extend the outage."
+            )
+        elif stage_label == "critical":
+            # Stage E can mark the work critical despite float on the path
+            # (the resource-constrained engine raises criticality when crew
+            # contention moves the finish).  A later start cannot then be shown
+            # to avoid the extension.
+            feasible = False
+            infeasibility_reason = (
+                "Stage E reports that this work extends the outage even with "
+                "float on its path, so a later window cannot be shown to avoid it."
+            )
+
+        assumptions = [
+            "Work is completed later in this outage, before restart.",
+            "Crew and equipment availability at the later start is not "
+            "re-assessed by Stage E.",
+        ]
+        conflicts_after: List[JsonDict] = resource_conflicts
+        shift = 0.0
+        # Never report less critical-path impact than Stage E computed for the
+        # same work (0 h whenever float remains in the critical-path calculation).
+        cp_hours = cp_drag_hours
+        cp_clause = (
+            "no critical-path impact" if cp_drag_hours <= _FLOAT_EPSILON
+            else f"{cp_drag_hours:.1f} h critical-path impact, as for inserting now"
+        )
+        if not feasible:
+            rationale = "Defer within the outage — not possible: " + infeasibility_reason
+            criticality_label = stage_label
+        else:
+            start = _parse_dt(insertion_point.get("proposed_start"))
+            if resource_conflicts:
+                ends = [_parse_dt(c.get("window_end")) for c in resource_conflicts]
+                ends = [e for e in ends if e is not None]
+                if start is not None and ends:
+                    shift = max(0.0, (max(ends) - start).total_seconds() / 3600.0)
+                else:
+                    shift = float(dist.get("p50_hours") or 0.0)
+            if resource_conflicts and shift <= room + _FLOAT_EPSILON:
+                conflicts_after = []
+                rationale = (
+                    f"Defer within the outage — start the work at least {shift:.1f} h "
+                    f"later, after the resource-conflict window, within the "
+                    f"{room:.1f} h of float left on its path; {cp_clause}."
+                )
+            elif resource_conflicts:
+                rationale = (
+                    f"Defer within the outage — the {room:.1f} h of float left on "
+                    f"its path is not enough to move past the {shift:.1f} h "
+                    f"resource-conflict window; the conflict(s) remain."
+                )
+                shift = room
+            else:
+                rationale = (
+                    f"Defer within the outage — schedule the work later in this "
+                    f"outage, within the {room:.1f} h of float left on its path; "
+                    f"{cp_clause}."
+                )
+            remaining = room - shift
+            # Never less critical than Stage E's own label.
+            criticality_label = (
+                "near_critical"
+                if remaining <= self.config.near_critical_float_threshold_hours
+                or stage_label == "near_critical"
+                else "non_critical"
+            )
+            assumptions.append(
+                f"Float left on the path after insertion: {room:.1f} h; "
+                f"start moved by {shift:.1f} h."
+            )
+
+        option = _make_option(
+            activity_id=emergent_activity["activity_id"],
+            option_type=_DEFER_IN_OUTAGE,
+            rationale=rationale,
+            feasible=feasible,
+            infeasibility_reason=infeasibility_reason,
+            cp_impact_hours=cp_hours,
+            criticality_label=criticality_label,
+            confidence=confidence,
+            resource_conflicts=conflicts_after,
+        )
+        option["assumptions"] = assumptions
+        return option
 
     def _generate_contingency_buffer(
         self,
@@ -898,6 +1070,7 @@ class InsertionOptionGenerator:
         self,
         option: JsonDict,
         regulatory_drivers: List[JsonDict],
+        schedule_impact: Optional[JsonDict] = None,
     ) -> Tuple[bool, Optional[str]]:
         """Check whether an option is compatible with all regulatory constraints.
 
@@ -905,6 +1078,11 @@ class InsertionOptionGenerator:
 
         Rules:
             defer_to_post_outage — blocked when any driver has defer_prohibited=True
+            defer_within_outage  — blocked by a hold-point driver, or when a task
+                                   the insertion displaces carries a regulatory
+                                   constraint (hold-point conflict, P§4.5); the
+                                   "complete this outage" constraints do not
+                                   block it, since the work still happens
             scope_reduction      — blocked when any driver type is in
                                    _SCOPE_REDUCTION_PROHIBITED_TYPES (cannot reduce
                                    scope below a TS minimum or surveillance requirement)
@@ -930,6 +1108,32 @@ class InsertionOptionGenerator:
                 return False, (
                     f"Deferral prohibited by regulatory constraint(s): {driver_types}. "
                     "Work must be completed during this outage."
+                )
+
+        elif option_type == _DEFER_IN_OUTAGE:
+            hold_points = [
+                d for d in regulatory_drivers
+                if d.get("driver_type") in _IN_OUTAGE_DEFER_PROHIBITED_TYPES
+            ]
+            if hold_points:
+                return False, (
+                    "A hold point requires this work before it is released; "
+                    "deferring it later in the outage is not permitted."
+                )
+            constrained = [
+                t for t in (schedule_impact or {}).get("displaced_tasks") or []
+                if t.get("has_regulatory_constraint")
+            ]
+            if constrained:
+                ids = ", ".join(
+                    list(dict.fromkeys(
+                        str(t.get("task_id", "?")) for t in constrained
+                    ))[:3]
+                )
+                return False, (
+                    f"Hold-point conflict: deferring the work would further delay "
+                    f"{ids}, which carry a regulatory constraint. Review the "
+                    "constraint before choosing a later window."
                 )
 
         elif option_type == _SCOPE_REDUCTION:
@@ -985,6 +1189,7 @@ class InsertionOptionGenerator:
 
         Duration mapping:
             insert_now / escalate_to_management   → p50  (full scope, standard pacing)
+            defer_within_outage                   → p50  (same work, later in the outage)
             defer_to_post_outage                  → in-outage: 0 h; deferred: p50
                                                     (work moves to next cycle, not eliminated)
             add_contingency_buffer / pre_outage_staging → max(0, p80 − p50)
@@ -996,7 +1201,7 @@ class InsertionOptionGenerator:
 
         deferred_duration = 0.0
         decision_delay = 0.0
-        if option_type in (_INSERT_NOW, _ESCALATE):
+        if option_type in (_INSERT_NOW, _ESCALATE, _DEFER_IN_OUTAGE):
             duration = p50
             if option_type == _ESCALATE:
                 decision_delay = float(option.get("decision_delay_hours") or 0.0)
@@ -1080,7 +1285,7 @@ class InsertionOptionGenerator:
             causal_urgency (W=0.20):
                 Action options  (insert_now, contingency, parallel, scope_reduction):
                     1 − urgency (high urgency to act lowers risk of taking action)
-                Non-action options (defer, escalate):
+                Non-action options (both deferrals, escalate):
                     urgency (high urgency to act increases risk of not acting)
                 Weight raised from 0.10 to 0.20 (N4 fix) so high-urgency signals
                 dominate cp_impact for sub-48h drag non-TS activities.
@@ -1160,6 +1365,7 @@ class InsertionOptionGenerator:
         consistent with Stage G's _select_primary_option (PR#78 [9]).
 
         When ``fail_closed`` (PR#78 [7], option A), only ``defer_to_post_outage``
+        (not ``defer_within_outage``, which still does the work in this outage)
         and ``escalate_to_management`` are recommendable — never an action option
         such as insert_now/parallel.  This makes Stage G's decision_status (which
         derives from the recommended option type) consistent with

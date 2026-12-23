@@ -33,7 +33,7 @@ The demo exposes every stage artifact as a Python dict and every plot as a reusa
 
 ### Stage A — Activity Intake & Classification
 **Input:** Free-text condition report description  
-**What it does:** NLP entity extraction (component IDs, regulatory keywords, CR/WO cross-references), regulatory driver detection, emergence type classification (`SCOPE_EXPANSION`, `DISCOVERY`, `REGULATORY`, `OPTIMIZATION`), data quality scoring  
+**What it does:** NLP entity extraction (component IDs, regulatory keywords, CR/WO cross-references), regulatory driver detection, emergence type classification (`discovery`, `scope_expansion`, `regulatory_driven`, `schedule_optimization`; the paper's labels such as `DISCOVERY` and the former name `truly_unplanned` are accepted as input), data quality scoring  
 **Key output fields:**
 - `emergence_type` — category of unexpected work
 - `regulatory_drivers[]` — list of TS clauses; each has `defer_prohibited: bool`
@@ -71,7 +71,7 @@ The demo exposes every stage artifact as a Python dict and every plot as a reusa
 
 ### Stage F — Insertion Option Generation & Scoring
 **Input:** Stages A + C + D + E artifacts  
-**What it does:** Generates all viable insertion options (insert now, defer to later in outage, defer to post-outage, scope reduction, contingency buffer, escalate to management); scores each option's risk; applies regulatory clearance check  
+**What it does:** Generates all viable insertion options (insert now, defer to later in outage, defer to post-outage, scope reduction, contingency buffer, escalate to management); scores each option's risk; applies regulatory clearance check. Deferral to later in the outage (`defer_within_outage`) needs float left on the path and is blocked by a hold point or a displaced regulatory-constrained task  
 **Key output fields:**
 - `options[]` — each: `option_id`, `option_type`, `risk_score` [0,1], `feasible`, `regulatory_cleared`, `confidence`, `rationale`
 - `recommended_option_id` — lowest risk score among feasible + cleared options

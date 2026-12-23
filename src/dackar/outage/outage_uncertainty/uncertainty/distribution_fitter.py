@@ -9,19 +9,49 @@ High-similarity neighbours receive proportionally more weight, so the P50/P80
 estimate is dominated by the closest historical analogs rather than treating
 all matches as equally informative.
 
-Algorithm (weighted Hazen / midpoint percentile)
+Algorithm (weighted plotting position + linear interpolation)
     1. Sort ``(duration, weight)`` pairs by duration.
-    2. Build a weighted CDF placing each point at its midpoint position
-       ``(cumulative_weight_before + 0.5 * weight) / total``.
+    2. Place each point at a weighted plotting position on the CDF.
     3. Interpolate linearly between adjacent points to find the value at
-       quantile *q*.
+       quantile *q*; below the first / above the last position the smallest /
+       largest duration is returned (no extrapolation).
 
-With uniform weights this reduces to NumPy's Hazen percentile
-(``np.percentile(..., method="hazen")``), i.e. plotting position
-``(i + 0.5) / n`` — **not** the default linear/Type-7 method.  For uniform
-1..10 this gives P90 = 9.5 and P10 = 1.5 (vs 9.1 / 1.9 for Type-7); the
-midpoint convention is deliberate so the tail quantiles are not pulled inward
-by the small historical-analog samples typical here.
+Two plotting positions are available (``quantile_method``):
+
+``"weibull"`` (default, Hyndman-Fan type 6)
+    Point *i* sits at ``C_i / (W + w_i)``, with ``C_i`` the cumulative weight up
+    to and including point *i*, ``w_i`` its own weight and ``W`` the total
+    weight.  With uniform weights this is ``i / (n + 1)``, i.e. NumPy's
+    ``method="weibull"``, and the positions always increase.  The largest
+    analog sits at ``W / (W + w_n)``: about 0.83 for weight 1 among five equal
+    weights, and close to 1 for a nearly weightless one.  Its weight reaches
+    the upper tail through the interpolation: the lighter it is, the further
+    the P80 or P90 sits from it on the segment below.  With uniform weights
+    this is the position
+    with exact *predictive* coverage: a new job falls below the i-th of n past
+    durations with probability ``i / (n + 1)`` whatever the distribution.
+
+    That guarantee only holds where a plotting position exists.  The largest
+    analog sits at ``n / (n + 1)``, and above it the largest duration is
+    returned, so a P80 reaches its nominal coverage from 4 analogs and a P90
+    from 9.  With fewer, the estimate is the largest analog and covers about
+    ``n / (n + 1)`` of new jobs (with 3 analogs, 75% for both).  With unequal
+    weights the coverage is approximate.
+
+    A nearly weightless outlier still moves the tail.  With analogs 9, 10, 11,
+    12 and 60 h and the 60 h weight tending to 0, the P90 settles near 36 h
+    (36.05 h at weight 0.001; Hazen gives 21.7 h), because the largest point
+    stays on the CDF at a position close to 1.  A weight of exactly 0 drops
+    the point, and the P90 is then 12 h.  Give a duration zero weight, or
+    remove it as an outlier, to keep it out of the estimate.
+
+``"hazen"`` (type 5, the previous default)
+    Point *i* sits at ``(C_{i-1} + 0.5 w_i) / W``; uniform weights give
+    ``(i - 0.5) / n``.  Slightly optimistic in the tails for small samples.
+
+The paper's Type-7 (NumPy's default ``linear``) is deliberately not offered:
+it is the most optimistic of the three on small samples (with 5 analogs a
+Type-7 P80 covers about 72% of new jobs, P90 about 79%).
 """
 from __future__ import annotations
 
@@ -32,6 +62,11 @@ from dackar.outage.outage_uncertainty.uncertainty.outlier_handler import Outlier
 
 logger = logging.getLogger(__name__)
 
+QUANTILE_METHODS = ("weibull", "hazen")
+"""Supported weighted plotting positions (see the module docstring)."""
+
+DEFAULT_QUANTILE_METHOD = "weibull"
+
 
 class DistributionFitter:
     """Fit an empirical :class:`DurationDistribution` from a sample.
@@ -39,13 +74,21 @@ class DistributionFitter:
     Args:
         percentiles: Quantile levels to compute.  Default ``(0.10, 0.50,
             0.80, 0.90)``.
+        quantile_method: Weighted plotting position, ``"weibull"`` (default)
+            or ``"hazen"``; see the module docstring.
     """
 
     def __init__(
         self,
         percentiles: tuple[float, ...] = (0.10, 0.50, 0.80, 0.90),
+        quantile_method: str = DEFAULT_QUANTILE_METHOD,
     ) -> None:
+        if quantile_method not in QUANTILE_METHODS:
+            raise ValueError(
+                f"quantile_method must be one of {QUANTILE_METHODS}; got {quantile_method!r}"
+            )
         self.percentiles = percentiles
+        self.quantile_method = quantile_method
 
     # ------------------------------------------------------------------
     # Public interface
@@ -84,7 +127,10 @@ class DistributionFitter:
         # matches; always keep the full set under parameters["percentiles"] so a
         # non-default ``percentiles`` tuple neither crashes on unpacking nor is
         # silently lost.
-        quantile_values = {q: _weighted_percentile(durations, w, q) for q in self.percentiles}
+        quantile_values = {
+            q: _weighted_percentile(durations, w, q, method=self.quantile_method)
+            for q in self.percentiles
+        }
         named = {0.10: "p10", 0.50: "p50", 0.80: "p80", 0.90: "p90"}
         field_kwargs = {
             named[q]: v for q, v in quantile_values.items() if q in named
@@ -95,6 +141,7 @@ class DistributionFitter:
             **field_kwargs,
         )
         dist.parameters["percentiles"] = {str(q): v for q, v in quantile_values.items()}
+        dist.parameters["quantile_method"] = self.quantile_method
         return dist
 
     def fit_from_separation(self, separation: OutlierSeparation) -> DurationDistribution:
@@ -143,10 +190,10 @@ class DistributionFitter:
                     + [w * ef for w in ext_w]
                 )
                 dist.parameters["mixture_p80"] = _weighted_percentile(
-                    combined_d, combined_w, 0.80
+                    combined_d, combined_w, 0.80, method=self.quantile_method
                 )
                 dist.parameters["mixture_p90"] = _weighted_percentile(
-                    combined_d, combined_w, 0.90
+                    combined_d, combined_w, 0.90, method=self.quantile_method
                 )
 
         return dist
@@ -160,18 +207,20 @@ def _weighted_percentile(
     values: list[float],
     weights: list[float],
     q: float,
+    method: str = DEFAULT_QUANTILE_METHOD,
 ) -> float:
     """Compute the *q*-th weighted percentile of *values*.
 
-    Uses linear interpolation between adjacent CDF points placed at midpoint
-    positions ``(cumulative_before + 0.5 * w) / total``.  With uniform weights
-    this is NumPy's Hazen percentile (``method="hazen"``), not the default
-    Type-7 method.
+    Uses linear interpolation between adjacent CDF points placed at weighted
+    plotting positions: ``"weibull"`` (default) ``C_i / (W + w_i)``, uniform
+    weights giving NumPy's ``method="weibull"``; ``"hazen"``
+    ``(C_{i-1} + 0.5 w_i) / W``, uniform weights giving ``method="hazen"``.
 
     Args:
         values: Data points.
         weights: Non-negative weights (need not sum to 1).
         q: Quantile in [0, 1].
+        method: ``"weibull"`` or ``"hazen"``.
 
     Returns:
         Interpolated percentile value.
@@ -184,16 +233,10 @@ def _weighted_percentile(
     sorted_vals = [p[0] for p in pairs]
     sorted_w = [p[1] for p in pairs]
 
-    n = len(sorted_vals)
-    total = sum(sorted_w)
-    if total <= 0.0:
-        # Degenerate case: all zero weights → uniform
-        sorted_w = [1.0] * n
-        total = float(n)
-
-    # Validate non-negative weights.  Negative weights produce a non-monotone
-    # CDF and silently incorrect interpolation; raise early so callers are
-    # forced to fix the upstream source rather than receiving wrong percentiles.
+    # Validate non-negative weights before any fallback.  Negative weights
+    # produce a non-monotone CDF and silently incorrect interpolation; raise
+    # early so callers are forced to fix the upstream source rather than
+    # receiving wrong percentiles.
     if any(w < 0.0 for w in sorted_w):
         min_w = min(sorted_w)
         raise ValueError(
@@ -203,14 +246,36 @@ def _weighted_percentile(
             f"weight lists passed to DistributionFitter)."
         )
 
-    # Build cumulative CDF as midpoint positions:
-    # place point i at (cumulative_weight_before_i + 0.5 * w_i) / total
-    # This is the weighted analogue of (i + 0.5) / n positioning.
+    if method not in QUANTILE_METHODS:
+        raise ValueError(f"method must be one of {QUANTILE_METHODS}; got {method!r}")
+
+    if sum(sorted_w) <= 0.0:
+        # Degenerate case: all zero weights -> uniform
+        sorted_w = [1.0] * len(sorted_vals)
+    else:
+        # A zero-weight point carries no evidence; drop it so it cannot set
+        # the clamp value at either end.
+        kept = [(v, w) for v, w in zip(sorted_vals, sorted_w) if w > 0.0]
+        sorted_vals = [v for v, _ in kept]
+        sorted_w = [w for _, w in kept]
+    n = len(sorted_vals)
+    total = sum(sorted_w)
+
+    # Weighted plotting positions (see the module docstring).
     cdf: list[float] = []
     cumulative = 0.0
-    for w in sorted_w:
-        cdf.append((cumulative + 0.5 * w) / total)
-        cumulative += w
+    if method == "weibull":
+        # Weighted analogue of i / (n + 1): C_i / (W + w_i).  Increasing in i
+        # (C_i grows by w_i while W + w_i changes by w_i - w_{i-1}, and
+        # C_i <= W), and equal to i / (n + 1) for uniform weights.
+        for w in sorted_w:
+            cumulative += w
+            cdf.append(cumulative / (total + w))
+    else:
+        # Hazen midpoint: (C_{i-1} + 0.5 w_i) / W, the analogue of (i - 0.5) / n.
+        for w in sorted_w:
+            cdf.append((cumulative + 0.5 * w) / total)
+            cumulative += w
 
     # Clamp q to the data range
     if q <= cdf[0]:

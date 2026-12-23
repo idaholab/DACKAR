@@ -147,7 +147,8 @@
 
           "emergence_type": {
             "type": ["string", "null"],
-            "enum": ["truly_unplanned", "scope_expansion", "regulatory_driven", "schedule_optimization", "unknown", null]
+            "enum": ["discovery", "scope_expansion", "regulatory_driven", "schedule_optimization", "unknown", null],
+            "description": "Emergence type of the analog. The former name truly_unplanned is normalized to discovery."
           },
 
           "component_id": { "type": ["string", "null"] },
@@ -220,7 +221,16 @@
           "maximum": 1,
           "description": "Fraction of the sample classified as disruption-driven; present when p80/p90 are mixture percentiles."
         },
-        "fitting_notes": { "type": ["string", "null"] }
+        "fitting_notes": { "type": ["string", "null"] },
+        "reference_only": {
+          "type": "boolean",
+          "description": "True when no similar past jobs were found (zero-analog rule, D.5): the p-values are a reference estimate (fallback policy or planned duration), not evidence. Stage G withholds them on MONITOR and labels them reference-only on ESCALATE."
+        },
+        "estimate_basis": {
+          "type": "string",
+          "enum": ["fallback_policy", "planned_duration", "none"],
+          "description": "Source of a reference-only estimate."
+        }
       }
     },
 

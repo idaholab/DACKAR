@@ -78,15 +78,29 @@ class HierarchicalFallbackPolicy:
         min_support: Minimum number of historical activities required at a
             given level to use that level's distribution.  Default 3.
         fitter_percentiles: Percentile levels for the fitted distribution.
+        quantile_method: Plotting position for the fallback estimates
+            (``"weibull"`` default, or ``"hazen"``), as for
+            :class:`DistributionFitter`.
     """
 
     def __init__(
         self,
         min_support: int = 3,
         fitter_percentiles: tuple[float, ...] = (0.10, 0.50, 0.80, 0.90),
+        quantile_method: str | None = None,
     ) -> None:
+        from dackar.outage.outage_uncertainty.uncertainty.distribution_fitter import (
+            DEFAULT_QUANTILE_METHOD,
+            QUANTILE_METHODS,
+        )
+        method = quantile_method or DEFAULT_QUANTILE_METHOD
+        if method not in QUANTILE_METHODS:
+            raise ValueError(
+                f"quantile_method must be one of {QUANTILE_METHODS}; got {quantile_method!r}"
+            )
         self.min_support = min_support
         self._fitter_percentiles = fitter_percentiles
+        self.quantile_method = method
 
     # ------------------------------------------------------------------
     # Public interface
@@ -195,7 +209,8 @@ class HierarchicalFallbackPolicy:
             _weighted_percentile,
         )
         # Use keep_all for fallback — sample sizes are small
-        fitter = DistributionFitter(percentiles=self._fitter_percentiles)
+        fitter = DistributionFitter(percentiles=self._fitter_percentiles,
+                                    quantile_method=self.quantile_method)
         distribution = fitter.fit(durations)   # uniform weights at fallback level
         distribution.parameters["fallback_level"] = level_name
         distribution.parameters["n_fallback_analogues"] = float(n_matched)

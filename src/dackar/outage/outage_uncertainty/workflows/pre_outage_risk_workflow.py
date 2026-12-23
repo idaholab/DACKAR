@@ -216,7 +216,9 @@ class PreOutageRiskWorkflow:
                     "confidence_tier": tier,
                     "tier_reason": tier_reason,
                     "category": (
-                        "Investigative"
+                        "Monitor"
+                        if tier == "monitor"
+                        else "Investigative"
                         if tier_reason == "escalating_trend_no_emergent_precedent"
                         else "Preventive"
                         if tier in ("data_supported", "sme_informed")

@@ -40,7 +40,9 @@ from typing import Any, Dict, List, Optional
 from dackar.outage.stages.stage_a_intake import ActivityIntakeProcessor
 from dackar.outage.stages.stage_b_kg_timeline import KGTimelineBuilder
 from dackar.outage.stages.stage_c_temporal_chain import TemporalChainScorer
-from dackar.outage.stages.stage_d_analogs import HistoricalAnalogRetriever, _DictActivityCase
+from dackar.outage.stages.stage_d_analogs import (
+    HistoricalAnalogConfig, HistoricalAnalogRetriever, _DictActivityCase,
+)
 from dackar.outage.stages.stage_f_options import InsertionOptionGenerator
 from dackar.outage.stages.stage_g_recommendation import RecommendationSynthesizer
 
@@ -657,10 +659,18 @@ def _run_stage_e(
 # Pipeline runner
 # ============================================================================
 
+# The PHM paper's published percentiles were computed with the Hazen plotting
+# position; Stage D now defaults to Weibull.  This demo reproduces the
+# paper, so it keeps Hazen unless the caller asks otherwise.
+PAPER_QUANTILE_METHOD = "hazen"
+
+
 def run_pipeline(
     scenario: JsonDict,
     run_id: Optional[str] = None,
     schedule_data_root: Optional[str] = None,
+    *,
+    quantile_method: str = PAPER_QUANTILE_METHOD,
 ) -> JsonDict:
     """Run the full A → B → C → D → E → F → G pipeline for one scenario.
 
@@ -681,6 +691,9 @@ def run_pipeline(
         Root directory containing LOGOS schedule JSON files following the
         ``<root>/<outage_id>/<version>.json`` layout.  Pass ``None`` (default)
         to always use the pre-built stub.
+    quantile_method:
+        Stage D plotting position; ``"hazen"`` (default here) reproduces the
+        paper's published percentiles, ``"weibull"`` is Stage D's default.
 
     Returns a dict with one key per stage::
 
@@ -710,12 +723,15 @@ def run_pipeline(
     timeline = stage_b.build(activity, intake, run_ctx)
 
     # ── Stage C: Temporal Chain Scoring ──────────────────────────────────────
+    # Stage C stays on here, unlike the platform default (orchestrator
+    # run_temporal_chain=False), so the PHM paper's scenarios reproduce.
     stage_c = TemporalChainScorer()
     temporal = stage_c.score(activity, timeline, run_ctx)
 
     # ── Stage D: Historical Analog Retrieval (real retriever, stub index) ─────
     stage_d = HistoricalAnalogRetriever(
-        retrieval_index=_StubRetrievalIndex(scenario["analog_activities"])
+        HistoricalAnalogConfig(quantile_method=quantile_method),
+        retrieval_index=_StubRetrievalIndex(scenario["analog_activities"]),
     )
     analogs = stage_d.retrieve(activity, intake, run_ctx)
 

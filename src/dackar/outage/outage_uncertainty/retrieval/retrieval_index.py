@@ -20,6 +20,7 @@ running WordNet on every pair.
 from __future__ import annotations
 
 import logging
+from typing import Protocol, runtime_checkable
 
 from dackar.outage.outage_uncertainty.domain.activity import ActivityCase
 
@@ -35,6 +36,19 @@ _DEFAULT_CONTEXT_FIELDS: list[str] = [
     "plant_id",
     "outage_phase",
 ]
+
+
+@runtime_checkable
+class TextScorer(Protocol):
+    """Text similarity of two activities, in [0, 1].
+
+    ``fit(activities)`` and ``add(activity)`` are optional: when present the
+    index calls them on build and upsert, so a corpus-based scorer (BM25)
+    keeps its statistics current.
+    """
+
+    def score(self, query: ActivityCase, candidate: ActivityCase) -> float:
+        """Similarity of ``candidate`` to ``query``."""
 
 
 class LexicalContextPrescorer:
@@ -63,22 +77,43 @@ class LexicalContextPrescorer:
         context_fields: Activity attributes to compare.  Defaults to
             ``['discipline', 'task_family', 'component_family',
             'plant_id', 'outage_phase']``.
+        text_scorer: Optional scorer with ``score(query, candidate)`` used for
+            the text part instead of token Jaccard (e.g.
+            :class:`~outage_uncertainty.retrieval.bm25.BM25LexicalScorer`).
+            When it has ``fit`` / ``add``, the index calls them on
+            ``build`` / ``upsert`` so corpus statistics stay current.
     """
 
     def __init__(
         self,
         text_weight: float = 0.5,
         context_fields: list[str] | None = None,
+        text_scorer: TextScorer | None = None,
     ) -> None:
         if not 0.0 <= text_weight <= 1.0:
             raise ValueError(f"text_weight must be in [0, 1]; got {text_weight}")
         self.text_weight = text_weight
         self.context_weight = 1.0 - text_weight
         self.context_fields = context_fields or list(_DEFAULT_CONTEXT_FIELDS)
+        self.text_scorer = text_scorer
+
+    def fit(self, activities: list[ActivityCase]) -> None:
+        """Fit the text scorer's corpus statistics, when it has any."""
+        if self.text_scorer is not None and hasattr(self.text_scorer, "fit"):
+            self.text_scorer.fit(activities)
+
+    def add(self, activity: ActivityCase) -> None:
+        """Add one activity to the text scorer's corpus, when it has one."""
+        if self.text_scorer is not None and hasattr(self.text_scorer, "add"):
+            self.text_scorer.add(activity)
 
     def score(self, query: ActivityCase, candidate: ActivityCase) -> float:
         """Return a pre-filter score in [0, 1]."""
-        text = self._token_jaccard(query, candidate)
+        text = (
+            self.text_scorer.score(query, candidate)
+            if self.text_scorer is not None
+            else self._token_jaccard(query, candidate)
+        )
         context = self._context_match(query, candidate)
         return self.text_weight * text + self.context_weight * context
 
@@ -134,6 +169,8 @@ class HistoricalActivityIndex:
     def build(self, activities: list[ActivityCase]) -> None:
         """Index a list of historical activities (replaces any prior index)."""
         self._activities = {a.activity_id: a for a in activities}
+        if hasattr(self._prescorer, "fit"):
+            self._prescorer.fit(list(self._activities.values()))
         logger.debug("HistoricalActivityIndex: indexed %d activities", len(self._activities))
 
     def search(self, query: ActivityCase, top_k: int = 200) -> list[str]:
@@ -174,8 +211,9 @@ class HistoricalActivityIndex:
         activity with ``actual_duration_hours`` set so the current session's
         Stage D retrievals immediately use the real execution time.
 
-        The prescorer is stateless (scores on demand over ``_activities``), so
-        no rebuild is required — the updated activity is visible to ``search()``
+        The prescorer scores on demand over ``_activities``; a corpus-based text
+        scorer (BM25) is updated through ``prescorer.add``, so no rebuild is
+        required — the updated activity is visible to ``search()``
         on the very next call.
 
         Args:
@@ -192,6 +230,8 @@ class HistoricalActivityIndex:
             )
         is_new = activity.activity_id not in self._activities
         self._activities[activity.activity_id] = activity
+        if hasattr(self._prescorer, "add"):
+            self._prescorer.add(activity)
         logger.debug(
             "HistoricalActivityIndex.upsert: activity %s %s (%d total)",
             activity.activity_id,

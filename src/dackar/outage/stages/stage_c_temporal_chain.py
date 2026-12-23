@@ -109,6 +109,53 @@ def _parse_dt(iso_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
+NOT_ASSESSED = "not_assessed"
+"""Causal posture of a chain built without running Stage C."""
+
+
+def not_assessed_chain(
+    emergent_activity: JsonDict,
+    component_event_timeline: JsonDict,
+    run_context: JsonDict,
+) -> JsonDict:
+    """TemporalEventChain for a run with Stage C switched off.
+
+    Stage C is off by default (risk-platform decision 11: causal attribution
+    from CR/WO timing is not reliable enough on plant data).  This stand-in
+    has no chain links and posture ``not_assessed``, which Stage F treats as
+    neutral, so the stage cannot influence the recommendation.
+    """
+    run_id: str = run_context["run_id"]
+    (start, end), is_point = TemporalChainScorer()._parse_activity_interval(emergent_activity)
+    return {
+        "activity_id": emergent_activity["activity_id"],
+        "run_id": run_id,
+        "generated_at": run_context.get("started_at", ""),
+        "component_id": component_event_timeline.get("component_id", ""),
+        "emergent_activity_interval": {
+            "start": start,
+            "end": end,
+            "is_point_event": is_point,
+        },
+        "chain_links": [],
+        "summary": {
+            "chain_length": 0,
+            "strongest_link_id": None,
+            "strongest_allen_relation": None,
+            "max_relation_score": 0.0,
+            "has_temporal_contradiction": False,
+            "causal_posture": NOT_ASSESSED,
+        },
+        "provenance": {
+            "generated_by": "not_assessed_chain",
+            "run_id": run_id,
+            "scorer_version": None,
+            "epsilon_hours": None,
+            "stage_c_enabled": False,
+        },
+    }
+
+
 @dataclass
 class TemporalChainConfig:
     """Configuration for Stage C."""

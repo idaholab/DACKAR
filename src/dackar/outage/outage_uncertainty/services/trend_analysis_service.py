@@ -66,12 +66,16 @@ JsonDict = Dict[str, Any]
 class TrendAnalysisService:
     """Compute temporal trend profiles for each component in ``component_histories``.
 
-    Trend score composition (clamped to [0.0, 1.0])
-    ------------------------------------------------
-    +0.40  degradation-CR frequency slope > 0 across training cycles
+    Trend score composition (clamped to [0.0, 1.0]; PHM paper Eq. 1)
+    -----------------------------------------------------------------
+    +0.40  degradation-CR frequency trend > 0: more degradation CRs in the
+           most recent half of the N training cycles than in the earliest
+           half (equal halves; the middle cycle is left out when N is odd)
     +0.30  category escalation: at least one obs-only cycle immediately
            followed by a degradation cycle
-    +0.30  mean WO actual/planned overrun ratio > 1.15
+    +0.30  overrun trend: mean WO actual/planned ratio > 1.15 *and* the most
+           recent ratio above the earliest (worsening, not a stable elevated
+           baseline)
 
     Trend labels
     ------------
@@ -134,10 +138,17 @@ class TrendAnalysisService:
             for cycle in cycle_order
         }
 
-        # Training cycle counts (first two training outages by convention)
+        # Training cycles in time order (as listed in cycle_order).  The
+        # frequency trend compares the most recent half with the earliest
+        # half (risk platform plan item D.11); with two training outages
+        # that is the later cycle minus the earlier one.
         t_cycles = [f"{oid} prep" for oid in training_outages]
-        count_t0 = deg_counts_by_cycle.get(t_cycles[0], 0) if len(t_cycles) > 0 else 0
-        count_t1 = deg_counts_by_cycle.get(t_cycles[1], 0) if len(t_cycles) > 1 else 0
+        rank = {c: i for i, c in enumerate(cycle_order)}
+        t_cycles.sort(key=lambda c: rank.get(c, len(rank)))
+        half = len(t_cycles) // 2
+        count_early = sum(deg_counts_by_cycle.get(c, 0) for c in t_cycles[:half])
+        count_recent = sum(deg_counts_by_cycle.get(c, 0) for c in t_cycles[len(t_cycles) - half:])
+        any_training = any(deg_counts_by_cycle.get(c, 0) for c in t_cycles)
 
         # Current (non-training) cycles — any cycle in cycle_order not in t_cycles
         current_cycles = [c for c in cycle_order if c not in t_cycles]
@@ -147,8 +158,11 @@ class TrendAnalysisService:
         )
 
         freq_slope: Optional[float] = None
-        if count_t0 > 0 or count_t1 > 0:
-            freq_slope = float(count_t1 - count_t0)
+        if any_training and half > 0:
+            freq_slope = float(count_recent - count_early)
+        elif any_training:
+            # One training cycle: no halves to compare.
+            freq_slope = None
         elif count_current > 0:
             freq_slope = float(count_current)
 
@@ -197,7 +211,7 @@ class TrendAnalysisService:
             score += 0.40
         if category_escalation:
             score += 0.30
-        if overrun_mean is not None and overrun_mean > 1.15:
+        if overrun_mean is not None and overrun_mean > 1.15 and overrun_slope_positive:
             score += 0.30
         score = min(1.0, max(0.0, score))
 

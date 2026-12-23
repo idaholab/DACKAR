@@ -35,7 +35,7 @@
     "decision_status": {
       "type": "string",
       "enum": ["PROCEED", "DEFER", "ESCALATE", "MONITOR", "INCONCLUSIVE"],
-      "description": "PROCEED: execute the recommended option. DEFER: defer to post-outage or next cycle. ESCALATE: risk or regulatory complexity requires management decision. MONITOR: no immediate action, but flag for continued observation. INCONCLUSIVE: insufficient data to recommend — analyst review required."
+      "description": "PROCEED: execute the recommended option. DEFER: defer to post-outage or next cycle, or to a later window in this outage (option defer_within_outage). ESCALATE: risk or regulatory complexity requires management decision. MONITOR: no immediate action, but flag for continued observation. INCONCLUSIVE: insufficient data to recommend — analyst review required."
     },
 
     "executive_summary": {
@@ -71,6 +71,10 @@
           "type": ["number", "null"],
           "minimum": 0,
           "description": "P50 duration estimate carried into the summary."
+        },
+        "duration_reference_only": {
+          "type": "boolean",
+          "description": "True when the duration shown rests on no similar past jobs (zero-analog rule, D.5) and is a reference estimate only."
         }
       }
     },
@@ -90,6 +94,7 @@
           "enum": [
             "insert_now",
             "defer_to_post_outage",
+            "defer_within_outage",
             "pre_outage_staging",
             "add_contingency_buffer",
             "parallel_execution",
@@ -105,6 +110,10 @@
         "criticality_label": {
           "type": "string",
           "enum": ["critical", "near_critical", "non_critical", "unknown"]
+        },
+        "decision_note": {
+          "type": "string",
+          "description": "Present when the option is shown for reference only and is not what the tool recommends (zero-analog rule, D.5)."
         }
       }
     },
@@ -158,7 +167,8 @@
               "schedule_analysis",
               "fmea_reference",
               "sme_input",
-              "regulatory_constraint"
+              "regulatory_constraint",
+              "reference_estimate"
             ]
           },
           "source_id": {
@@ -199,7 +209,8 @@
           "description": "e.g., 'Component has had 3 corrective maintenance events in the last 2 cycles, trend increasing.'"
         },
         "duration_p50_hours": { "type": ["number", "null"], "minimum": 0 },
-        "duration_p80_hours": { "type": ["number", "null"], "minimum": 0 }
+        "duration_p80_hours": { "type": ["number", "null"], "minimum": 0 },
+        "duration_reference_only": { "type": "boolean" }
       }
     },
 

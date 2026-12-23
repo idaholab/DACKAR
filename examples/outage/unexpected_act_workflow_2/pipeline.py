@@ -133,6 +133,16 @@ _COMMON_DOMAIN_WORDS: Set[str] = {
     "recurrence", "suggest", "suggests", "suggests", "resolved", "fully",
     "possible", "possibly", "cause", "root", "enhance", "enhanced",
     "confirm", "confirmed", "strategy", "map", "cover", "casing",
+    # Plant equipment and test terms for the wider system set of the
+    # Millbrook Unit 2 case (examples/outage/millbrook_u2)
+    "engine", "breaker", "breakers", "gpm", "leakoff", "snubber", "snubbers",
+    "functional", "stroke", "battery", "diagnostic", "capacity", "heater",
+    "element", "elements", "beyond", "indications", "train", "rising",
+    "failed", "failure", "bus", "cooling", "maintenance", "flow", "class",
+    "overhaul", "disassembly", "isolation", "seat", "visual", "one", "two",
+    "rcp", "reactor", "coolant", "trip", "coil", "relay", "calibration",
+    "edg", "teardown", "system", "main", "rhr", "internal", "steam",
+    "generator", "readings", "repeat",
 }
 
 
@@ -800,11 +810,33 @@ def _make_finding_and_recommendation(
     return finding, recommendation
 
 
+def _generic_finding_and_recommendation(
+    comp: Dict,
+    tier: str,
+    tier_reason: str,
+    d_data: Dict,
+    e_data: Dict,
+    f_data: Dict,
+) -> tuple:
+    """Finding and recommendation text for datasets without hand-written narratives."""
+    finding = (
+        f"{comp.get('description', comp.get('component_id', ''))}: tier '{tier}' "
+        f"({tier_reason}); risk score {e_data.get('causal_score', 0.0):.2f}, "
+        f"trend '{d_data.get('trend_label')}' ({d_data.get('trend_score', 0.0):.2f}), "
+        f"mean historical float consumed {f_data.get('mean_cp_float_consumed', 0.0):.1f} h."
+    )
+    recommendation = "Review the evidence chain with the cognizant engineer before the outage."
+    return finding, recommendation
+
+
 # ===========================================================================
 # Pipeline orchestrator
 # ===========================================================================
 
-def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
+def run_pipeline(
+    include_ground_truth: bool = False,
+    dataset: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Orchestrate stages A–G and return a complete results dict.
 
@@ -816,7 +848,17 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
     Parameters
     ----------
     include_ground_truth : bool
-        If True, compare predictions against RF22_GROUND_TRUTH actuals.
+        If True, compare predictions against the holdout ground truth
+        (RF22_GROUND_TRUTH for the built-in dataset).
+    dataset : dict, optional
+        Run on another dataset instead of the built-in Millbrook Unit 1 data
+        (for example ``millbrook_u2.load_planning_dataset()``).  Keys:
+        ``components``, ``condition_reports``, ``work_orders``,
+        ``activities``, ``schedule``, ``ground_truth``,
+        ``training_outages``, ``cycle_order``, ``holdout_outage``,
+        ``sme_override_ids`` and ``plant``.  The hand-written finding and
+        recommendation text exists only for the built-in components, so
+        other datasets get a generic text built from the tier and scores.
 
     Returns
     -------
@@ -825,9 +867,26 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
     ground_truth_comparison (None or dict).
     """
     run_id = str(uuid.uuid4())
-    training_outages = ["RF-20", "RF-21"]
-    cycle_order = ["RF-20 prep", "RF-21 prep", "RF-22 prep"]
-    holdout_outage = "RF-22"
+    if dataset is None:
+        dataset = {
+            "components": COMPONENTS,
+            "condition_reports": CONDITION_REPORTS,
+            "work_orders": WORK_ORDERS,
+            "activities": ACTIVITIES,
+            "schedule": SCHEDULE,
+            "ground_truth": RF22_GROUND_TRUTH,
+            "training_outages": ["RF-20", "RF-21"],
+            "cycle_order": ["RF-20 prep", "RF-21 prep", "RF-22 prep"],
+            "holdout_outage": "RF-22",
+            "sme_override_ids": {"1RHS-E-001A"},
+            "plant": "Millbrook Nuclear Station Unit 1",
+            "narratives": True,
+        }
+    training_outages = list(dataset["training_outages"])
+    cycle_order = list(dataset["cycle_order"])
+    holdout_outage = dataset["holdout_outage"]
+    plant = dataset["plant"]
+    ground_truth = dataset.get("ground_truth") or []
 
     # --- Instantiate AbbreviationResolver ---
     resolver = None
@@ -838,7 +897,10 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
             pass
 
     # ── Stages A–C (demo fixtures, no external services required) ─────────
-    a = _stage_a(COMPONENTS, CONDITION_REPORTS, WORK_ORDERS, ACTIVITIES, SCHEDULE)
+    a = _stage_a(
+        dataset["components"], dataset["condition_reports"], dataset["work_orders"],
+        dataset["activities"], dataset["schedule"],
+    )
     b = _stage_b(a, resolver)
     c = _stage_c(a, b, training_outages)
 
@@ -859,7 +921,7 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
         trend_service=TrendAnalysisService(),
         causal_service=CausalScoringService(),
         float_analyzer=HistoricalFloatAnalyzer(),
-        tier_service=RiskTierService(sme_override_ids={"1RHS-E-001A"}),
+        tier_service=RiskTierService(sme_override_ids=set(dataset.get("sme_override_ids") or ())),
     )
 
     wf = workflow.run(
@@ -876,11 +938,16 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
         d_data = wf["stage_d"].get(cid, {})
         e_data = wf["stage_e"].get(cid, {})
         f_data = wf["stage_f"].get(cid, {})
-        finding, recommendation = _make_finding_and_recommendation(
-            cid, comp,
-            rec["confidence_tier"], rec["tier_reason"],
-            d_data, e_data, f_data,
-        )
+        if dataset.get("narratives"):
+            finding, recommendation = _make_finding_and_recommendation(
+                cid, comp,
+                rec["confidence_tier"], rec["tier_reason"],
+                d_data, e_data, f_data,
+            )
+        else:
+            finding, recommendation = _generic_finding_and_recommendation(
+                comp, rec["confidence_tier"], rec["tier_reason"], d_data, e_data, f_data,
+            )
         rec["finding"] = finding
         rec["recommendation"] = recommendation
         rec["reject_reason"] = None
@@ -896,8 +963,8 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
     # ── Ground truth comparison ───────────────────────────────────────────
     ground_truth_comparison = None
     if include_ground_truth:
-        actual_emergent_ids = [act["activity_id"] for act in RF22_GROUND_TRUTH]
-        actual_component_ids = {act["component_id"] for act in RF22_GROUND_TRUTH}
+        actual_emergent_ids = [act["activity_id"] for act in ground_truth]
+        actual_component_ids = {act["component_id"] for act in ground_truth}
         predicted_flagged = set(g["flagged_components"])
         ground_truth_comparison = {
             "predicted_flagged": list(predicted_flagged),
@@ -920,13 +987,14 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
     _tier_labels = {
         "data_supported":       "DATA-SUPPORTED",
         "sme_informed":         "SME-INFORMED  ",
+        "monitor":              "MONITOR       ",
         "low_confidence_watch": "WATCH         ",
         None:                   "\u2014             ",
     }
 
     print("=" * 55)
     print("=== DACKAR v2 — Pre-Outage Risk Prediction ===")
-    print(f"Plant: Millbrook Nuclear Station Unit 1")
+    print(f"Plant: {plant}")
     print(f"Training: {', '.join(training_outages)}   Holdout: {holdout_outage}")
     print(f"NLP quality gate: {nlp_status} (unknown token rate {nlp_pct})")
     print()
@@ -944,7 +1012,7 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
 
     if include_ground_truth and ground_truth_comparison:
         print()
-        print("Ground Truth Comparison (RF-22):")
+        print(f"Ground Truth Comparison ({holdout_outage}):")
         print(f"  True positives  : {ground_truth_comparison['true_positives']}")
         print(f"  False positives : {ground_truth_comparison['false_positives']}")
         print(f"  False negatives : {ground_truth_comparison['false_negatives']}")
@@ -953,7 +1021,7 @@ def run_pipeline(include_ground_truth: bool = False) -> Dict[str, Any]:
 
     return {
         "pipeline_run_id":        run_id,
-        "plant":                  "Millbrook Nuclear Station Unit 1",
+        "plant":                  plant,
         "holdout_outage":         holdout_outage,
         "training_outages":       training_outages,
         "stage_a":                a,
