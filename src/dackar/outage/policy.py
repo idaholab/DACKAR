@@ -199,3 +199,11 @@ def escalation_reason_text_for(
             f"({cp_unavailable_cause(schedule_impact)}); schedule risk is unquantified"
         )
     return escalation_reason_text(reason)
+
+
+# Stage D's ``duration_distribution.estimate_basis`` for a reference-only
+# estimate (zero-analog rule) -> how Stage E and Stage F name it in their notes.
+ESTIMATE_BASIS_TEXT: Mapping[str, str] = {
+    "planned_duration": "the planned duration",
+    "fallback_policy": "the fallback policy",
+}

@@ -1327,11 +1327,6 @@ def _compute_cost_estimate(
     }
 
 
-_ESTIMATE_BASIS_TEXT = {
-    "planned_duration": "the planned duration",
-    "fallback_policy": "the fallback policy",
-}
-
 
 def _reference_only_assumption(
     historical_analogs: JsonDict, schedule_impact: JsonDict
@@ -1346,7 +1341,7 @@ def _reference_only_assumption(
         # No estimate at all: nothing was sized from one.  The
         # cp_impact_unavailable note on each option covers this case.
         return None
-    basis = _ESTIMATE_BASIS_TEXT.get(
+    basis = _policy.ESTIMATE_BASIS_TEXT.get(
         dist.get("estimate_basis") or stage_e.get("estimate_basis") or ""
     )
     return (

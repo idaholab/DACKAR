@@ -285,6 +285,11 @@ class InsertionPointDeterminer:
 
         if after_act is not None and after_act in info and base_dt is not None:
             ef = info[after_act].get("ef", 0.0)
+            # Never before the job can start (see Stage E).
+            from dackar.outage.stages.stage_e_schedule import _work_start_offset_hours
+            work_start = _work_start_offset_hours(emergent_activity, pert)
+            if work_start is not None:
+                ef = max(ef, work_start)
             proposed_start_iso = (base_dt + timedelta(hours=ef)).isoformat()
             planned_dur = float(
                 emergent_activity.get("planned_duration_hours") or 0.0
@@ -333,10 +338,14 @@ class InsertionPointDeterminer:
 
         Mirrors Stage E's ``_determine_insertion_point()`` strategy:
 
-        0. If the job can only start at or after the planned finish (its
-           ``actual_start``, else its ``detection_timestamp``), the plan's
-           last task.
-        1. If ``actual_start`` is known, find the task active at that offset.
+        The job's earliest start is its ``actual_start``, else its
+        ``detection_timestamp``.
+
+        0. If it can only start at or after the planned finish (the
+           critical-path length, as in Stage E), the plan's last task.
+        1. If it is known, a task running at that time (least float after
+           an actual start, most float after a detection time), or, with none
+           running, the last task finished by then.
         2. Otherwise filter by ``outage_phase`` window and pick max-float task.
         """
         info = pert.infoDict
@@ -352,37 +361,24 @@ class InsertionPointDeterminer:
 
         # Strategy 0: found after the planned finish (see Stage E).
         from dackar.outage.stages.stage_e_schedule import (
-            _end_of_plan_task, _work_start_offset_hours,
+            _end_of_plan_task, _hours_from_start, _task_at_time, _work_start_offset_hours,
         )
         work_start = _work_start_offset_hours(emergent_activity, pert)
-        planned_finish = max(d["ef"] for _, d in candidates)
+        planned_finish = _planned_finish(pert, candidates)
         if work_start is not None and work_start >= planned_finish - _FLOAT_EPSILON:
             return _end_of_plan_task(pert, candidates)
 
-        # Strategy 1: steer by actual_start
-        actual_start_iso: Optional[str] = emergent_activity.get("actual_start")
-        base_dt: Optional[datetime] = None
-        if hasattr(pert, "startTime") and pert.startTime:
-            base_dt = _ensure_tz(pert.startTime)
-
-        if actual_start_iso and base_dt is not None:
-            try:
-                start_dt = _parse_dt(actual_start_iso)
-                if start_dt is not None:
-                    offset = (start_dt - base_dt).total_seconds() / 3600.0
-                    active = [
-                        (a, d) for a, d in candidates
-                        if d["es"] <= offset <= d["ef"]
-                    ]
-                    if active:
-                        active.sort(key=lambda x: abs(x[1].get("slack", 999)))
-                        return active[0][0]
-            except (TypeError, ValueError):
-                pass
+        # Strategy 1: the task running (or last finished) when the job can
+        # first start: its actual start, otherwise its detection time.
+        if work_start is not None:
+            started = _hours_from_start(emergent_activity.get("actual_start"), pert) is not None
+            after = _task_at_time(candidates, work_start,
+                                  lambda a, d: d["es"], lambda a, d: d["ef"], started=started)
+            if after is not None:
+                return after
 
         # Strategy 2: phase-window filter + max-float
-        total_dur = max((d["ef"] for _, d in candidates), default=1.0)
-        phase_low, phase_high = _default_phase_windows(outage_phase, total_dur)
+        phase_low, phase_high = _default_phase_windows(outage_phase, planned_finish)
         phase_cands = [
             (a, d) for a, d in candidates
             if phase_low <= d["es"] <= phase_high
@@ -396,6 +392,21 @@ class InsertionPointDeterminer:
 # ---------------------------------------------------------------------------
 # Module-level helpers (mirrors stage_e_schedule utilities)
 # ---------------------------------------------------------------------------
+
+def _planned_finish(pert: Any, candidates: list) -> float:
+    """The plan's critical-path length, as Stage E reads it.
+
+    ``pert.getProjectDuration()`` when the plan has it (Stage E's
+    ``baseline_cp_hours``), otherwise the largest early finish.
+    """
+    get = getattr(pert, "getProjectDuration", None)
+    if callable(get):
+        try:
+            return float(get())
+        except (TypeError, ValueError):
+            pass
+    return max(d["ef"] for _, d in candidates)
+
 
 def _parse_dt(iso_str: Optional[str]) -> Optional[datetime]:
     if not iso_str:

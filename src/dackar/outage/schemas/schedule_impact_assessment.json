@@ -88,7 +88,7 @@
         },
         "starts_after_planned_finish": {
           "type": "boolean",
-          "description": "True when the job can only start at or after the planned finish (baseline critical-path length). It is then inserted after the plan's last task, not after the task with the most float."
+          "description": "True when the job can only start at or after the planned finish (planned_finish_hours: the engine's planned resource-constrained finish when schedule_basis is resource_constrained, otherwise the baseline critical-path length). It is then inserted after the plan's last task, not after the task running when it was found."
         }
       }
     },
@@ -201,19 +201,24 @@
           "type": ["number", "null"],
           "description": "Remaining float after insertion (degraded-stub spelling)."
         },
+        "earliest_start_wait_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Present when the critical-path network would start the job before it can start (insertion_point.earliest_start_hours): the hours it waits after its predecessor finishes. Both available_float_before and remaining_float_after are already reduced by it."
+        },
         "is_critical_path_impact": {
           "type": "boolean",
-          "description": "True if inserting this activity at p50 duration would consume all available float and extend the critical path."
+          "description": "True if inserting this activity at p50 duration would consume all available float and extend the critical path. Also true when a schedule engine raises the label to critical or unknown."
         },
         "criticality_label": {
           "type": "string",
           "enum": ["critical", "near_critical", "non_critical", "unknown"],
-          "description": "critical: activity is on or will force the critical path. near_critical: less than 8 hours of float remaining after insertion. non_critical: sufficient float available. unknown: schedule unavailable (degraded stub)."
+          "description": "critical: activity is on or will force the critical path. near_critical: less than 8 hours of float remaining after insertion, or (resource_constrained basis) only the P90 moves or the P80 / P90 is not reached because samples were incomplete. non_critical: sufficient float available. unknown: the schedule was unavailable (degraded stub), or the schedule engine's P50 was not reached because samples were incomplete, so no finish could be estimated (is_critical_path_impact is then true, failing closed)."
         },
         "criticality_basis": {
           "type": "string",
           "enum": ["cpm_float", "resource_constrained"],
-          "description": "cpm_float: label from critical-path float. resource_constrained: raised by a schedule engine because the resource-constrained finish moves (P50 → critical, only P90 → near_critical)."
+          "description": "cpm_float: label from critical-path float. resource_constrained: raised by a schedule engine because the resource-constrained finish moves or is not reached (P50 moves → critical; P50 not reached → unknown; only P90 moves, or P80 / P90 not reached → near_critical)."
         }
       }
     },
@@ -244,7 +249,8 @@
         },
         "cp_impact_unavailable_reason": {
           "type": ["string", "null"],
-          "description": "Why CP impact is unavailable, e.g. 'duration_distribution_unknown' or 'resource_constrained_samples_incomplete'."
+          "enum": ["duration_distribution_unknown", "resource_constrained_samples_incomplete", null],
+          "description": "Why CP impact is unavailable: duration_distribution_unknown (no duration to sample, the Monte Carlo was skipped) or resource_constrained_samples_incomplete (the schedule engine's incomplete samples reach the P50)."
         },
         "method": {
           "type": "string",

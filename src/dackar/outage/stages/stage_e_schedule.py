@@ -57,6 +57,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from dackar.outage import schedule_engine as _engine
+from dackar.outage.policy import ESTIMATE_BASIS_TEXT
 
 LOGGER = logging.getLogger(__name__)
 
@@ -95,12 +96,6 @@ _MIN_DURATION_HOURS = 0.1
 # Internal data structures
 # ---------------------------------------------------------------------------
 
-_ESTIMATE_BASIS_TEXT = {
-    "planned_duration": "the planned duration",
-    "fallback_policy": "the fallback policy",
-}
-
-
 def _describe_sampled(sd: Optional[JsonDict]) -> str:
     """Plain-language name of a sampled distribution, for notes and logs."""
     if not sd:
@@ -119,6 +114,11 @@ def _describe_sampled(sd: Optional[JsonDict]) -> str:
             return f"a point at Stage D's P50 ({sd.get('mid')} h)"
         return f"Stage D's three-point estimate{n_text} (P10 / P50 / P90)"
     if kind == "lognormal":
+        if source.endswith(":p50_p90"):
+            return "a lognormal through Stage D's P50 and P90 (Stage D gave no P80 above its P50)"
+        if source.endswith(":mean_std"):
+            return ("a lognormal with Stage D's mean and standard deviation "
+                    "(Stage D gave no percentile above its P50)")
         return "a lognormal through Stage D's P50 and P80"
     return f"a '{kind}' distribution"
 
@@ -134,7 +134,7 @@ def _reference_only_notes(duration_dist: JsonDict) -> List[str]:
     """
     if not duration_dist.get("reference_only") or duration_dist.get("p50_hours") is None:
         return []
-    basis = _ESTIMATE_BASIS_TEXT.get(duration_dist.get("estimate_basis") or "")
+    basis = ESTIMATE_BASIS_TEXT.get(duration_dist.get("estimate_basis") or "")
     return [
         "Duration estimate is reference only (no similar past jobs"
         + (f"; based on {basis}" if basis else "")
@@ -210,6 +210,76 @@ def _end_of_plan_task(
     with_successor = [(a, d) for a, d in candidates if forward.get(a)]
     pool = with_successor or candidates
     return max(pool, key=lambda x: (finish_of(x[0], x[1]), -x[1].get("slack", 0.0)))[0]
+
+
+def _task_at_time(
+    pool: List[tuple],
+    t: float,
+    start_of: Callable[[Any, JsonDict], float],
+    finish_of: Callable[[Any, JsonDict], float],
+    *,
+    started: bool = True,
+) -> Any:
+    """The task a job that can first start at ``t`` is inserted after.
+
+    A task running at ``t``.  When work has started (``started``, an actual
+    start) the one with the least float: the job is part of that work.  When
+    the job was only found then, the one with the most float: nothing ties it
+    to any running task, so it is placed where it disturbs least, as when no
+    time is known.  With none running, the latest-finishing task finished by
+    ``t``: the job follows the last completed work, and its successors, which
+    all start after ``t``, wait for it.  None when ``t`` is before every task
+    (for example a job found before the outage).
+
+    Args:
+        pool: ``(activity, cpm_data)`` pairs to choose from.
+        t: When the job can first start, hours from the plan start.
+        start_of: Start of a task on the schedule used.
+        finish_of: Finish of a task on the schedule used.
+        started: True when ``t`` is an actual start, False for a detection
+            time.
+
+    Returns:
+        The chosen activity, or None.
+    """
+    active = [(a, d) for a, d in pool if start_of(a, d) <= t <= finish_of(a, d)]
+    if active:
+        if started:
+            active.sort(key=lambda x: abs(x[1].get("slack", 999)))
+        else:
+            active.sort(key=lambda x: x[1].get("slack", 0.0), reverse=True)
+        return active[0][0]
+    done = [(a, d) for a, d in pool if finish_of(a, d) <= t]
+    if done:
+        return max(done, key=lambda x: (finish_of(x[0], x[1]),
+                                        -abs(x[1].get("slack", 999))))[0]
+    return None
+
+
+def _clamp_to_earliest_start(insertion_point: JsonDict, pert: Any) -> JsonDict:
+    """Move the proposed times so the job does not start before it can.
+
+    Args:
+        insertion_point: An insertion point with ``earliest_start_hours``,
+            ``proposed_start`` and ``proposed_finish``.
+        pert: The plan (its start time).
+
+    Returns:
+        A copy whose ``proposed_start`` is at least ``earliest_start_hours``
+        after the plan start, ``proposed_finish`` moved by the same amount;
+        unchanged when either time is unknown.
+    """
+    point = dict(insertion_point)
+    earliest = point.get("earliest_start_hours")
+    start = _hours_from_start(point.get("proposed_start"), pert)
+    if earliest is None or start is None or start >= earliest - 1e-9:
+        return point
+    shift = timedelta(hours=float(earliest) - start)
+    for key in ("proposed_start", "proposed_finish"):
+        dt = _parse_dt(point.get(key))
+        if dt is not None:
+            point[key] = (dt + shift).isoformat()
+    return point
 
 
 def _task_discipline(act: Any) -> Optional[str]:
@@ -378,11 +448,14 @@ class ScheduleImpactConfig:
 
     duration_sampling: str = "stage_d"
     """How the CPM Monte Carlo samples the job's duration.  ``"stage_d"``
-    (default) draws from Stage D's ``sampling_distribution`` when present
-    (the same distribution an engine gets) and otherwise fits a lognormal as
-    before; ``"lognormal_fit"`` always fits a lognormal from Stage D's
-    mean/std or percentiles (earlier behaviour, kept to reproduce published
-    results)."""
+    (default) draws from Stage D's ``sampling_distribution`` when present,
+    otherwise from one rebuilt from Stage D's percentiles, or its mean and
+    standard deviation
+    (:func:`~dackar.outage.schedule_engine.sampling_distribution_from_percentiles`):
+    the same distribution an engine gets.  ``"lognormal_fit"`` always fits a
+    lognormal from Stage D's mean/std or percentiles (earlier behaviour, kept
+    to reproduce published results), as does ``"stage_d"`` when Stage D's
+    distribution cannot be sampled."""
 
     random_seed: Optional[int] = None
     """Seed for the Monte Carlo RNG. When None, a seed is derived from the
@@ -521,10 +594,11 @@ class ScheduleImpactAssessor:
             run_context: Run metadata block.
             schedule_context: Optional :class:`~stages.insertion_point_determiner.ScheduleContext`
                 produced by the pre-pass ``InsertionPointDeterminer``.  When
-                provided the insertion point determination step is skipped —
-                ``schedule_context.to_insertion_point()`` is used directly.
-                This avoids loading and traversing the schedule network twice
-                (once in the pre-pass and once here).
+                provided, its insertion point is used directly
+                (``schedule_context.to_insertion_point()``), on the
+                critical-path schedule; when the schedule engine's planned
+                schedule would place the job after a different task, a note
+                says so.
 
         Returns:
             ScheduleImpactAssessment artifact conforming to
@@ -540,69 +614,20 @@ class ScheduleImpactAssessor:
         schedule_network, schedule_version_id = self._load_schedule_network(
             emergent_activity
         )
-
-        # Use pre-computed insertion point when the two-pass pre-pass ran; this
-        # avoids traversing the schedule network a second time.
-        schedule_note: Optional[str] = None
-        if schedule_context is not None:
-            insertion_point = schedule_context.to_insertion_point()
-            LOGGER.debug(
-                "Stage E: using pre-computed insertion point from ScheduleContext "
-                "(after=%s, on_cp=%s)",
-                getattr(schedule_context, "after_task_id", None),
-                getattr(schedule_context, "insertion_on_cp", None),
-            )
-        else:
-            rc_schedule, schedule_note = self._engine_planned_schedule(emergent_activity)
-            insertion_point = self._determine_insertion_point(
-                emergent_activity, intake_result, schedule_network, rc_schedule=rc_schedule,
-            )
-        if "earliest_start_hours" not in insertion_point:
-            # Pre-pass insertion point: add the start time it does not carry.
-            work_start = _work_start_offset_hours(emergent_activity, schedule_network.pert)
-            insertion_point = dict(insertion_point)
-            insertion_point["earliest_start_hours"] = (
-                round(max(work_start, 0.0), 2) if work_start is not None else None
-            )
-            insertion_point["starts_after_planned_finish"] = bool(
-                work_start is not None
-                and work_start >= schedule_network.baseline_cp_hours - _FLOAT_EPSILON
-            )
-            insertion_point.setdefault("schedule_basis", "critical_path")
-            insertion_point.setdefault(
-                "planned_finish_hours", round(schedule_network.baseline_cp_hours, 2))
-        # ── Permit / approval lead time ───────────────────────────────────────
-        # Computed from execution_mode_flags extracted by Stage A.  Lead time
-        # is a fixed calendar overhead before the activity can start — it shifts
-        # proposed_start forward and is added to every Monte Carlo scenario
-        # duration so that CP drag correctly reflects the approval ceiling.
-        execution_mode_flags: JsonDict = (
-            intake_result.get("execution_mode_flags") or {}
-        )
-        if self.config.permit_lead_times_enabled:
-            permit_lead_time = _compute_permit_lead_time(
-                execution_mode_flags,
-                rp_hold_hours=self.config.rp_hold_lead_time_hours,
-                scaffold_hours=self.config.scaffold_lead_time_hours,
-                clearance_hours=self.config.clearance_lead_time_hours,
-                mode=self.config.permit_lead_time_mode,
-            )
-        else:
-            permit_lead_time = {
-                "total_lead_hours": 0.0,
-                "rp_hold_hours": 0.0,
-                "scaffold_hours": 0.0,
-                "clearance_hours": 0.0,
-                "start_adjusted": False,
-                "combination_mode": self.config.permit_lead_time_mode,
-                "notes": ["Permit lead time modeling disabled via config."],
-            }
-
+        # Permit / approval lead time: a fixed overhead before the activity can
+        # start.  It shifts proposed_start forward and is added to every Monte
+        # Carlo scenario duration so that CP drag reflects the approval ceiling.
+        permit_lead_time = self._permit_lead_time(intake_result)
         lead_hours: float = permit_lead_time["total_lead_hours"]
 
-        # Shift proposed_start / proposed_finish forward by lead_hours.
-        if lead_hours > 0:
-            insertion_point = _shift_insertion_times(insertion_point, lead_hours)
+        rc_schedule, schedule_note = self._engine_planned_schedule(emergent_activity)
+        insertion_point, placement_notes = self._choose_insertion_point(
+            emergent_activity, intake_result, schedule_network,
+            schedule_context=schedule_context, rc_schedule=rc_schedule,
+        )
+        insertion_point = self._finalize_insertion_point(
+            insertion_point, schedule_network, emergent_activity, lead_hours
+        )
 
         duration_for_float = (
             duration_dist.get("p80_hours")
@@ -623,57 +648,36 @@ class ScheduleImpactAssessor:
             duration_dist.get("p50_hours") is None or dist_type == "unknown"
         )
         mc_seed = self._resolve_seed(run_id)
-        engine_response: Optional[JsonDict] = None
-        engine_note: Optional[str] = None
-        engine_warnings: List[str] = []
-        engine_error: Optional[str] = None
-        engine_request: Optional[JsonDict] = None
-        if self.schedule_engine is None:
-            engine_status = "not_configured"
-        elif not self.config.use_schedule_engine:
-            engine_status = "disabled"
-        elif duration_unknown:
-            engine_status = "skipped_unknown_duration"
-        else:
-            engine_status = "used"
-        if engine_status == "used":
-            # Built outside the try: an error here is a DACKAR bug, not an
-            # engine failure, and must not be reported as one.
-            engine_request = self._build_engine_request(
-                emergent_activity, insertion_point, duration_dist,
-                duration_for_float, lead_hours, mc_seed,
+        engine = self._assess_with_engine(
+            emergent_activity, insertion_point, duration_dist, duration_for_float,
+            lead_hours, mc_seed, schedule_network, float_analysis,
+            duration_unknown=duration_unknown, run_id=run_id,
+        )
+        engine_response = engine["response"]
+        if engine["status"] == "failed" and (
+                insertion_point.get("schedule_basis") == "resource_constrained"):
+            # The fallback figures are critical-path ones: choose the
+            # insertion point (and "after the planned finish") on that
+            # schedule too, so placement and figures agree.
+            insertion_point, _ = self._choose_insertion_point(
+                emergent_activity, intake_result, schedule_network,
+                schedule_context=schedule_context, rc_schedule=None,
             )
-            try:
-                engine_response = self.schedule_engine.assess_insertion(engine_request)
-                engine_warnings = _engine.validate_response(
-                    engine_response,
-                    n_samples_requested=engine_request["n_samples"],
-                    cpm_baseline_hours=schedule_network.baseline_cp_hours,
-                )
-                # Map the response inside the same try: any error here also
-                # falls back to the CPM calculation instead of escaping Stage E.
-                engine_cp_metrics = self._cp_metrics_from_engine(
-                    engine_response, schedule_network.baseline_cp_hours
-                )
-                engine_float_analysis = self._apply_resource_constrained_criticality(
-                    float_analysis, engine_cp_metrics
-                )
-            except Exception as exc:  # noqa: BLE001 — fall back, but say so
-                LOGGER.warning(
-                    "Stage E (run=%s): schedule engine failed (%s); using the "
-                    "unconstrained CPM Monte Carlo instead.", run_id, exc,
-                )
-                engine_note = (
-                    f"Resource-constrained schedule engine failed ({exc}); "
-                    "cp_impact is from the unconstrained CPM Monte Carlo."
-                )
-                engine_response = None
-                engine_status = "failed"
-                engine_error = f"{type(exc).__name__}: {exc}"
+            insertion_point = self._finalize_insertion_point(
+                insertion_point, schedule_network, emergent_activity, lead_hours
+            )
+            float_analysis = self._compute_float_analysis(
+                schedule_network, insertion_point, duration_for_float
+            )
+            placement_notes.append(
+                "The schedule engine's assessment failed, so the insertion point was "
+                "chosen again on the critical-path schedule, which the fallback "
+                f"figures use (after {insertion_point.get('after_task_id')})."
+            )
         sim_result: Optional[_SimResult] = None
         if engine_response is not None:
-            cp_metrics = engine_cp_metrics
-            float_analysis = engine_float_analysis
+            cp_metrics = engine["cp_metrics"]
+            float_analysis = engine["float_analysis"]
         elif duration_unknown:
             LOGGER.warning(
                 "Stage E (run=%s): duration distribution unknown (type=%s, p50=None); "
@@ -724,7 +728,7 @@ class ScheduleImpactAssessor:
         # request and response, the CPM Monte Carlo's sampler, or nothing (the
         # 3-scenario proxy evaluates P50 / P80 / P90 directly).
         if engine_response is not None:
-            sampled = engine_request["emergent_task"]["duration_distribution"]
+            sampled = engine["request"]["emergent_task"]["duration_distribution"]
             samples_run = int(engine_response["n_samples"])
         elif sim_result is not None:
             sampled = sim_result.sampled_distribution
@@ -736,16 +740,18 @@ class ScheduleImpactAssessor:
         sampled_pcts, sampled_differ, sampled_note = _sampled_percentile_check(
             sampled, duration_dist
         )
-        start_notes = self._start_time_notes(
-            insertion_point, schedule_network,
-            engine_used=engine_response is not None,
-            cp_unavailable=bool(cp_metrics.get("cp_impact_unavailable")),
-        )
-        start_notes = (
-            ([schedule_note] if schedule_note else [])
-            + start_notes
-            + _working_day_notes(schedule_network, cp_metrics,
-                                 engine_used=engine_response is not None)
+        notes = self._assessment_notes(
+            engine, cp_metrics, sim_result, sampled, samples_run,
+            leading=[schedule_note] if schedule_note else [],
+            placement=placement_notes,
+            start=self._start_time_notes(
+                insertion_point, schedule_network,
+                engine_used=engine_response is not None,
+                cp_unavailable=bool(cp_metrics.get("cp_impact_unavailable")),
+            ) + _working_day_notes(schedule_network, cp_metrics,
+                                   engine_used=engine_response is not None),
+            trailing=([sampled_note] if sampled_note else [])
+            + _reference_only_notes(duration_dist),
         )
 
         return {
@@ -776,29 +782,7 @@ class ScheduleImpactAssessor:
             "crew_continuity": crew_continuity,
             "permit_lead_time": permit_lead_time,
             "confidence": confidence,
-            "notes": (
-                self._engine_notes(engine_response, cp_metrics) + engine_warnings
-                if engine_response is not None
-                else [
-                    "cp_impact unavailable: the duration distribution was unknown, "
-                    "so the Monte Carlo was skipped (no duration estimate to sample)."
-                ]
-                if cp_metrics.get("cp_impact_unavailable")
-                else [
-                    f"cp_impact metrics derived from a {samples_run}-sample "
-                    f"unconstrained CPM Monte Carlo; the job's duration is drawn "
-                    f"from {_describe_sampled(sampled)}."
-                ]
-                if sim_result is not None and sampled is not None
-                else [
-                    "cp_impact metrics derived from 3-scenario deterministic "
-                    "proxy (p50/p80/p90 duration scenarios). "
-                    "Set monte_carlo_runs ≥ 10 for probabilistic estimates."
-                ]
-            ) + ([engine_note] if engine_note else [])
-            + start_notes
-            + ([sampled_note] if sampled_note else [])
-            + _reference_only_notes(duration_dist),
+            "notes": notes,
             "provenance": {
                 "generated_by": self.__class__.__name__,
                 "run_id": run_id,
@@ -808,10 +792,290 @@ class ScheduleImpactAssessor:
                 "schedule_engine": (
                     engine_response.get("engine") if engine_response is not None else None
                 ),
-                "schedule_engine_status": engine_status,
-                "schedule_engine_error": engine_error,
+                "schedule_engine_status": engine["status"],
+                "schedule_engine_error": engine["error"],
             },
         }
+
+    # ── Steps of assess() ─────────────────────────────────────────────────────
+
+    def _permit_lead_time(self, intake_result: JsonDict) -> JsonDict:
+        """The permit / approval lead time block for the assessment.
+
+        Args:
+            intake_result: Stage A output (its ``execution_mode_flags``).
+
+        Returns:
+            The ``permit_lead_time`` block: computed from the flags, or a
+            zero block noting that lead-time modelling is disabled.
+        """
+        if self.config.permit_lead_times_enabled:
+            return _compute_permit_lead_time(
+                intake_result.get("execution_mode_flags") or {},
+                rp_hold_hours=self.config.rp_hold_lead_time_hours,
+                scaffold_hours=self.config.scaffold_lead_time_hours,
+                clearance_hours=self.config.clearance_lead_time_hours,
+                mode=self.config.permit_lead_time_mode,
+            )
+        return {
+            "total_lead_hours": 0.0,
+            "rp_hold_hours": 0.0,
+            "scaffold_hours": 0.0,
+            "clearance_hours": 0.0,
+            "start_adjusted": False,
+            "combination_mode": self.config.permit_lead_time_mode,
+            "notes": ["Permit lead time modeling disabled via config."],
+        }
+
+    def _choose_insertion_point(
+        self,
+        emergent_activity: JsonDict,
+        intake_result: JsonDict,
+        schedule_network: _ScheduleNetwork,
+        *,
+        schedule_context: Any = None,
+        rc_schedule: Optional[JsonDict] = None,
+    ) -> "Tuple[JsonDict, List[str]]":
+        """Choose where to insert the job, and say how it was chosen.
+
+        Args:
+            emergent_activity: The intake record.
+            intake_result: Stage A output.
+            schedule_network: The baseline network.
+            schedule_context: The pre-pass determiner's result, or None.
+            rc_schedule: The engine's checked planned schedule, or None.
+
+        Returns:
+            ``(insertion_point, notes)``.  The pre-pass point when there is
+            one (callers use it to fix where the job goes); otherwise Stage
+            E's own choice, on the engine's planned schedule when it times any
+            of the plan's tasks, else on the critical-path schedule.  Notes
+            say when the planned schedule matched no task, finishes before the
+            critical path, or would place the job somewhere other than the
+            pre-pass point.
+        """
+        notes: List[str] = []
+        point = (self._prepass_insertion_point(schedule_context, emergent_activity,
+                                               schedule_network)
+                 if schedule_context is not None else None)
+        rc_point: Optional[JsonDict] = None
+        if rc_schedule is not None or point is None:
+            rc_point = self._determine_insertion_point(
+                emergent_activity, intake_result, schedule_network, rc_schedule=rc_schedule,
+            )
+        if rc_schedule is not None:
+            if rc_point["schedule_basis"] != "resource_constrained":
+                notes.append(
+                    f"None of the {len(rc_schedule['tasks'])} task ids in the schedule "
+                    "engine's planned schedule match the plan's tasks; the insertion point "
+                    "is chosen on the critical-path schedule."
+                )
+            elif (rc_schedule["finish_hours"]
+                  < schedule_network.baseline_cp_hours - _FLOAT_EPSILON):
+                notes.append(
+                    f"The schedule engine's planned finish ({round(rc_schedule['finish_hours'], 2)} h) "
+                    f"is before the critical-path finish "
+                    f"({round(schedule_network.baseline_cp_hours, 2)} h); check that it "
+                    "scheduled the same plan version."
+                )
+            if (point is not None and rc_point["schedule_basis"] == "resource_constrained"
+                    and rc_point.get("after_task_id") != point.get("after_task_id")):
+                notes.append(
+                    f"The insertion point is the pre-pass determiner's (after "
+                    f"{point.get('after_task_id')}, chosen on the critical-path schedule); on "
+                    "the schedule engine's planned schedule the job would go after "
+                    f"{rc_point.get('after_task_id')}."
+                )
+        if point is None:
+            point = rc_point
+        return point, notes
+
+    @staticmethod
+    def _prepass_insertion_point(
+        schedule_context: Any, emergent_activity: JsonDict, schedule_network: _ScheduleNetwork,
+    ) -> JsonDict:
+        """The pre-pass determiner's insertion point, completed for Stage E.
+
+        Adds the start-time fields the pre-pass does not carry, judged
+        against the same planned finish the determiner uses (the
+        critical-path length).
+        """
+        LOGGER.debug(
+            "Stage E: using pre-computed insertion point from ScheduleContext "
+            "(after=%s, on_cp=%s)",
+            getattr(schedule_context, "after_task_id", None),
+            getattr(schedule_context, "insertion_on_cp", None),
+        )
+        point = dict(schedule_context.to_insertion_point())
+        work_start = _work_start_offset_hours(emergent_activity, schedule_network.pert)
+        point["earliest_start_hours"] = (
+            round(max(work_start, 0.0), 2) if work_start is not None else None
+        )
+        point["starts_after_planned_finish"] = bool(
+            work_start is not None
+            and work_start >= schedule_network.baseline_cp_hours - _FLOAT_EPSILON
+        )
+        point.setdefault("schedule_basis", "critical_path")
+        point.setdefault("planned_finish_hours", round(schedule_network.baseline_cp_hours, 2))
+        return point
+
+    @staticmethod
+    def _finalize_insertion_point(
+        insertion_point: JsonDict,
+        schedule_network: _ScheduleNetwork,
+        emergent_activity: JsonDict,
+        lead_hours: float,
+    ) -> JsonDict:
+        """Clamp the proposed times to the earliest start, then add the lead time.
+
+        Args:
+            insertion_point: The chosen insertion point.
+            schedule_network: The baseline network (its start time).
+            emergent_activity: The intake record (its planned duration).
+            lead_hours: Permit / approval lead time.
+
+        Returns:
+            A copy whose ``proposed_start`` is no earlier than
+            ``earliest_start_hours`` (the job cannot start before it is
+            found), with ``proposed_finish`` moved with it, both then shifted
+            by the lead time.
+        """
+        point = _clamp_to_earliest_start(insertion_point, schedule_network.pert)
+        if lead_hours > 0:
+            point = _shift_insertion_times(point, lead_hours)
+        return point
+
+    def _assess_with_engine(
+        self,
+        emergent_activity: JsonDict,
+        insertion_point: JsonDict,
+        duration_dist: JsonDict,
+        duration_for_float: Optional[float],
+        lead_hours: float,
+        seed: int,
+        schedule_network: _ScheduleNetwork,
+        float_analysis: JsonDict,
+        *,
+        duration_unknown: bool,
+        run_id: str,
+    ) -> JsonDict:
+        """Ask the schedule engine for the impact, when one is configured.
+
+        Args:
+            emergent_activity: The intake record.
+            insertion_point: The finalized insertion point.
+            duration_dist: Stage D's ``duration_distribution``.
+            duration_for_float: The job's planned duration for the request.
+            lead_hours: Permit / approval lead time.
+            seed: Seed for the engine's samples.
+            schedule_network: The baseline network.
+            float_analysis: The critical-path float analysis.
+            duration_unknown: True when there is no duration to sample.
+            run_id: For log lines.
+
+        Returns:
+            ``{"status", "request", "response", "cp_metrics",
+            "float_analysis", "warnings", "note", "error"}``.  ``response``
+            is None unless the engine ran and its response was usable;
+            ``status`` is ``used``, ``failed``, ``not_configured``,
+            ``disabled`` or ``skipped_unknown_duration``.
+        """
+        out: JsonDict = {"status": "used", "request": None, "response": None,
+                         "cp_metrics": None, "float_analysis": None,
+                         "warnings": [], "note": None, "error": None}
+        if self.schedule_engine is None:
+            out["status"] = "not_configured"
+        elif not self.config.use_schedule_engine:
+            out["status"] = "disabled"
+        elif duration_unknown:
+            out["status"] = "skipped_unknown_duration"
+        if out["status"] != "used":
+            return out
+        # Built outside the try: an error here is a DACKAR bug, not an engine
+        # failure, and must not be reported as one.
+        request = self._build_engine_request(
+            emergent_activity, insertion_point, duration_dist,
+            duration_for_float, lead_hours, seed,
+        )
+        out["request"] = request
+        # Without a distribution the engine runs the job once at its planned
+        # duration, so "fewer samples than requested" would be no news.
+        sampled_requested = request["emergent_task"]["duration_distribution"] is not None
+        try:
+            response = self.schedule_engine.assess_insertion(request)
+            out["warnings"] = _engine.validate_response(
+                response,
+                n_samples_requested=request["n_samples"] if sampled_requested else None,
+                cpm_baseline_hours=schedule_network.baseline_cp_hours,
+            )
+            # Map the response inside the same try: any error here also falls
+            # back to the CPM calculation instead of escaping Stage E.
+            out["cp_metrics"] = self._cp_metrics_from_engine(
+                response, schedule_network.baseline_cp_hours
+            )
+            out["float_analysis"] = self._apply_resource_constrained_criticality(
+                float_analysis, out["cp_metrics"]
+            )
+            out["response"] = response
+        except Exception as exc:  # noqa: BLE001 — fall back, but say so
+            LOGGER.warning(
+                "Stage E (run=%s): schedule engine failed (%s); using the "
+                "unconstrained CPM Monte Carlo instead.", run_id, exc,
+            )
+            out.update(
+                status="failed", response=None, warnings=[],
+                note=(f"Resource-constrained schedule engine failed ({exc}); "
+                      "cp_impact is from the unconstrained CPM Monte Carlo."),
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        return out
+
+    def _assessment_notes(
+        self,
+        engine: JsonDict,
+        cp_metrics: JsonDict,
+        sim_result: Optional[_SimResult],
+        sampled: Optional[JsonDict],
+        samples_run: int,
+        *,
+        leading: List[str],
+        placement: List[str],
+        start: List[str],
+        trailing: List[str],
+    ) -> List[str]:
+        """The assessment's notes, in reading order.
+
+        Args:
+            engine: :meth:`_assess_with_engine`'s result.
+            cp_metrics: The ``cp_impact`` block.
+            sim_result: The CPM Monte Carlo's result, or None.
+            sampled: What was sampled, or None.
+            samples_run: Samples behind the figures.
+            leading: Notes on the planned schedule, first.
+            placement: Notes on how the insertion point was chosen.
+            start: Start-time and working-day notes.
+            trailing: Sampled-percentile and reference-only notes, last.
+
+        Returns:
+            How ``cp_impact`` was computed, the engine's failure note, then
+            the given notes in the order above.
+        """
+        response = engine["response"]
+        if response is not None:
+            method = self._engine_notes(response, cp_metrics) + engine["warnings"]
+        elif cp_metrics.get("cp_impact_unavailable"):
+            method = ["cp_impact unavailable: the duration distribution was unknown, "
+                      "so the Monte Carlo was skipped (no duration estimate to sample)."]
+        elif sim_result is not None and sampled is not None:
+            method = [f"cp_impact metrics derived from a {samples_run}-sample "
+                      f"unconstrained CPM Monte Carlo; the job's duration is drawn "
+                      f"from {_describe_sampled(sampled)}."]
+        else:
+            method = ["cp_impact metrics derived from 3-scenario deterministic "
+                      "proxy (p50/p80/p90 duration scenarios). "
+                      "Set monte_carlo_runs ≥ 10 for probabilistic estimates."]
+        return (method + ([engine["note"]] if engine["note"] else [])
+                + leading + placement + start + trailing)
 
     # ── Schedule engine (resource-constrained impact) ─────────────────────────
 
@@ -1022,8 +1286,8 @@ class ScheduleImpactAssessor:
                 "critical-path figures start it when its predecessor "
                 f"({insertion_point.get('after_task_id')}) finishes, at "
                 f"{round(after_finish, 2)} h; they understate the impact by up to "
-                f"{round(earliest - after_finish, 2)} h. A schedule engine applies "
-                "the earliest start."
+                f"{round(earliest - after_finish, 2)} h. The float figures allow for "
+                "the wait; a schedule engine applies the earliest start."
             )
         return notes
 
@@ -1143,28 +1407,34 @@ class ScheduleImpactAssessor:
     ) -> JsonDict:
         """Determine where in the schedule network to insert the emergent activity.
 
-        Strategy:
-            0. If the job can only start at or after the planned finish (its
-               actual start, or else its detection time, is at or past the
-               baseline critical-path length), insert it after the plan's
-               last task and flag ``starts_after_planned_finish``, instead of
-               choosing a task by float.
-            1. If actual_start is known, find the task active at that time:
-               task with ES ≤ actual_start_offset ≤ EF.  The emergent activity
-               is inserted immediately after that task.
-            2. If actual_start is unknown, use outage_phase to restrict
-               candidate tasks to the appropriate phase window, then select
-               the task with the most available float (least disruptive).
+        The job's earliest start is its actual start, otherwise its detection
+        time (a job cannot start before it is found).  Strategy:
+            0. If it can only start at or after the planned finish, insert it
+               after the plan's last task and flag
+               ``starts_after_planned_finish``, instead of choosing a task by
+               float.
+            1. Otherwise, when the earliest start is known, insert it after
+               a task running at that time (the least-float one when work has
+               started, the most-float one when it was only found then), or,
+               with none running, after the last task finished by then
+               (``_task_at_time``).
+            2. When it is unknown (or before every task), use outage_phase to
+               restrict candidate tasks to the appropriate phase window, then
+               select the task with the most available float (least
+               disruptive).
             3. The before_task_id is the top-ranked immediate successor of
                after_task_id on the critical path (or None if after_task is
                a sink).
 
         With ``rc_schedule`` (the engine's planned schedule, from
         :func:`~dackar.outage.schedule_engine.validate_planned_schedule`),
-        strategies 0 and 1 and the proposed start use its start and finish
-        times and its finish instead of the critical-path ones; strategy 2
-        still chooses by critical-path float.  ``schedule_basis`` records
-        which schedule was used.
+        every strategy chooses only among the tasks it times, and strategies 0
+        and 1, the phase window and the proposed start use its start and
+        finish times and its finish instead of the critical-path ones;
+        strategy 2 still ranks by critical-path float.  Without a matching
+        task it falls back to the critical-path schedule.  ``schedule_basis``
+        records which schedule was used.  The proposed start is never before
+        the earliest start.
 
         Returns insertion_point dict with:
             after_task_id, before_task_id, outage_phase, proposed_start (ISO),
@@ -1177,20 +1447,6 @@ class ScheduleImpactAssessor:
         pert = schedule_network.pert
         activity_id: str = emergent_activity["activity_id"]
         outage_phase: str = intake_result.get("outage_phase") or "unknown"
-
-        # Convert actual_start to hours-from-project-start if available
-        actual_start_offset: Optional[float] = None
-        actual_start_iso: Optional[str] = emergent_activity.get("actual_start")
-        if actual_start_iso and hasattr(pert, "startTime") and pert.startTime:
-            try:
-                actual_start_dt = _parse_dt(actual_start_iso)
-                if actual_start_dt is not None:
-                    actual_start_offset = (
-                        actual_start_dt - _ensure_tz(pert.startTime)
-                    ).total_seconds() / 3600.0
-            except (TypeError, ValueError):
-                pass
-
         info = pert.infoDict  # Dict[Activity, Dict]
 
         # Build candidate list: all activities with CPM data
@@ -1200,7 +1456,7 @@ class ScheduleImpactAssessor:
         ]
 
         # Times to place the job by: the engine's resource-constrained plan
-        # when it gave one covering these tasks, else the critical path.
+        # when it times any of these tasks, else the critical path.
         rc_times: Dict[Any, Tuple[float, float]] = {}
         if rc_schedule:
             for act, _data in candidates:
@@ -1221,67 +1477,38 @@ class ScheduleImpactAssessor:
             else schedule_network.baseline_cp_hours
         )
 
-        after_act = None
         work_start = _work_start_offset_hours(emergent_activity, pert)
         after_planned_finish = bool(
             timed and work_start is not None
             and work_start >= planned_finish - _FLOAT_EPSILON
         )
-
-        if after_planned_finish:
-            # Strategy 0: found after the planned finish; the most-float task
-            # would read "no impact" for work that can only extend the outage.
-            after_act = _end_of_plan_task(pert, timed, finish_of)
-        elif actual_start_offset is not None:
-            # Strategy 1: find the active task at the detected time
-            active_at_time = [
-                (act, data) for act, data in timed
-                if start_of(act, data) <= actual_start_offset <= finish_of(act, data)
-            ]
-            if active_at_time:
-                # Among active tasks, prefer the one on the CP (slack ≈ 0)
-                active_at_time.sort(key=lambda x: abs(x[1].get("slack", 999)))
-                after_act, _ = active_at_time[0]
-
-        if after_act is None:
-            # Strategy 2: use outage_phase filter + max-float selection
-            # Phase filter: activities whose ES falls in the phase window
-            # (Approximate: keep tasks whose es is in the middle half of the schedule)
-            total_dur = schedule_network.baseline_cp_hours
-            phase_ranges = _default_phase_windows(outage_phase, total_dur)
-            phase_low, phase_high = phase_ranges
-
-            phase_candidates = [
-                (act, data) for act, data in candidates
-                if phase_low <= data["es"] <= phase_high
-            ]
-            if not phase_candidates:
-                phase_candidates = candidates  # fallback: use all tasks
-
-            # Prefer task with maximum slack (most float available)
-            phase_candidates.sort(key=lambda x: x[1].get("slack", 0.0), reverse=True)
-            after_act, _ = phase_candidates[0]
+        started = _hours_from_start(emergent_activity.get("actual_start"), pert) is not None
+        after_act = self._choose_after_task(
+            pert, timed, work_start, after_planned_finish, outage_phase,
+            planned_finish, start_of, finish_of, started,
+        )
 
         # Determine before_task: highest-priority immediate successor
-        successors: List = pert.forwardDict.get(after_act, [])
+        successors: List = pert.forwardDict.get(after_act, []) if after_act is not None else []
         before_act = successors[0] if successors else None
 
-        # Compute proposed times (absolute datetimes)
-        after_es = finish_of(after_act, info[after_act]) if after_act in info else 0.0
-        if after_planned_finish:
-            after_es = max(after_es, work_start)
+        # Proposed times (absolute datetimes): after the predecessor finishes,
+        # and never before the job can start.
+        after_finish = finish_of(after_act, info[after_act]) if after_act in info else 0.0
+        if work_start is not None:
+            after_finish = max(after_finish, work_start)
         proposed_start_iso: Optional[str] = None
         proposed_finish_iso: Optional[str] = None
         if hasattr(pert, "startTime") and pert.startTime:
             base = _ensure_tz(pert.startTime)
-            proposed_start_iso = (base + timedelta(hours=after_es)).isoformat()
+            proposed_start_iso = (base + timedelta(hours=after_finish)).isoformat()
             # Use planned_duration_hours as the best available estimate at this
             # stage — the historical analog p50 is not yet available here.
             planned_dur_hours: float = float(
                 emergent_activity.get("planned_duration_hours") or 0.0
             )
             proposed_finish_iso = (
-                base + timedelta(hours=after_es + planned_dur_hours)
+                base + timedelta(hours=after_finish + planned_dur_hours)
             ).isoformat()
 
         return {
@@ -1298,6 +1525,61 @@ class ScheduleImpactAssessor:
             "schedule_basis": basis,
             "planned_finish_hours": round(planned_finish, 2),
         }
+
+    @staticmethod
+    def _choose_after_task(
+        pert: Any,
+        timed: List[tuple],
+        work_start: Optional[float],
+        after_planned_finish: bool,
+        outage_phase: str,
+        planned_finish: float,
+        start_of: Callable[[Any, JsonDict], float],
+        finish_of: Callable[[Any, JsonDict], float],
+        started: bool = True,
+    ) -> Any:
+        """Strategies 0 to 2 of :meth:`_determine_insertion_point`.
+
+        Args:
+            pert: The plan.
+            timed: ``(activity, cpm_data)`` pairs with times on the schedule
+                used; only these are chosen from.
+            work_start: The job's earliest start (hours), or None.
+            after_planned_finish: True when it can only start at or after the
+                planned finish.
+            outage_phase: Phase label for the phase window.
+            planned_finish: Finish of the schedule used.
+            start_of: Start of a task on the schedule used.
+            finish_of: Finish of a task on the schedule used.
+            started: True when ``work_start`` is an actual start, False for
+                a detection time (see ``_task_at_time``).
+
+        Returns:
+            The activity the job is inserted after, or None when there is no
+            task to choose from.
+        """
+        if not timed:
+            return None
+        if after_planned_finish:
+            # Strategy 0: found after the planned finish; the most-float task
+            # would read "no impact" for work that can only extend the outage.
+            return _end_of_plan_task(pert, timed, finish_of)
+        if work_start is not None:
+            # Strategy 1: the work running (or last finished) when the job can
+            # first start.
+            after_act = _task_at_time(timed, work_start, start_of, finish_of,
+                                      started=started)
+            if after_act is not None:
+                return after_act
+        # Strategy 2: phase-window filter (tasks starting in the phase), then
+        # the task with the most float.
+        phase_low, phase_high = _default_phase_windows(outage_phase, planned_finish)
+        phase_candidates = [
+            (act, data) for act, data in timed
+            if phase_low <= start_of(act, data) <= phase_high
+        ] or list(timed)
+        phase_candidates.sort(key=lambda x: x[1].get("slack", 0.0), reverse=True)
+        return phase_candidates[0][0]
 
     def _engine_planned_schedule(
         self, emergent_activity: JsonDict,
@@ -1345,7 +1627,13 @@ class ScheduleImpactAssessor:
             4. Read remaining_float_after from the emergent activity's own
                slack in the modified network (the successor's slack only if
                the activity is missing).
-            5. Assign criticality_label.
+            5. Take off the time the job waits for its earliest start: the
+               critical-path network starts it when its predecessor finishes,
+               but it cannot start before ``earliest_start_hours``.  Both
+               floats are reduced by that wait (reported as
+               ``earliest_start_wait_hours``), so they never exceed the time
+               left after the job can start.
+            6. Assign criticality_label.
 
         If duration_hours is None or zero, returns a non_critical placeholder.
         """
@@ -1395,6 +1683,21 @@ class ScheduleImpactAssessor:
             if before_act_mod and before_act_mod in modified_pert.infoDict:
                 remaining_float_after = modified_pert.infoDict[before_act_mod].get("slack")
 
+        # Step 5: the critical-path network ignores the earliest start.
+        wait = 0.0
+        earliest = insertion_point.get("earliest_start_hours")
+        if earliest is not None and emergent_act_mod in modified_pert.infoDict:
+            job_es = modified_pert.infoDict[emergent_act_mod].get("es")
+            if job_es is not None:
+                wait = max(0.0, float(earliest) - float(job_es))
+        if wait <= _FLOAT_EPSILON:
+            wait = 0.0
+        else:
+            if available_float_before is not None:
+                available_float_before -= wait
+            if remaining_float_after is not None:
+                remaining_float_after -= wait
+
         is_cp_impact = (
             remaining_float_after is not None
             and remaining_float_after <= _FLOAT_EPSILON
@@ -1409,7 +1712,7 @@ class ScheduleImpactAssessor:
         else:
             criticality_label = "non_critical"
 
-        return {
+        result: JsonDict = {
             "float_consumed_hours": round(duration_hours, 2),
             "available_float_before": (
                 round(available_float_before, 2)
@@ -1422,6 +1725,9 @@ class ScheduleImpactAssessor:
             "is_critical_path_impact": is_cp_impact,
             "criticality_label": criticality_label,
         }
+        if wait:
+            result["earliest_start_wait_hours"] = round(wait, 2)
+        return result
 
     @staticmethod
     def _resolve_seed_from_config(config_seed: Optional[int], run_id: str) -> int:
@@ -1850,8 +2156,8 @@ class ScheduleImpactAssessor:
         has_regulatory_constraint is matched from the task description.
         criticality_label comes from the task's float after the insertion
         (the same thresholds as the job's own label) and discipline from its
-        crews (``_task_discipline``).  The plan's START and END milestones are
-        never reported: they carry no work.
+        crews (``_task_discipline``).  Milestones (START, END and any other
+        zero-duration task) are never reported: they carry no work.
         """
         if not duration_hours or duration_hours <= 0:
             return []
@@ -1873,6 +2179,10 @@ class ScheduleImpactAssessor:
             baseline_act = pert.task_to_activity.get(act.name)
             if baseline_act is None or baseline_act not in pert.infoDict:
                 continue
+            base_info = pert.infoDict[baseline_act]
+            if (base_info.get("ef", 0.0) or 0.0) - (base_info.get("es", 0.0) or 0.0) \
+                    <= _FLOAT_EPSILON:
+                continue  # a milestone: no work to displace
 
             new_es = new_info.get("es", 0.0)
             old_es = pert.infoDict[baseline_act].get("es", 0.0)

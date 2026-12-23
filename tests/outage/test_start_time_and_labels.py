@@ -56,6 +56,14 @@ class _LowFloatT02(_Pert):
         self.infoDict[self.t02]["slack"] = 50.0
 
 
+class _GapPert(_Pert):
+    """T01 runs 0-24 h and T02 40-64 h: nothing runs from 24 h to 40 h."""
+
+    def __init__(self):
+        super().__init__()
+        self.infoDict[self.t02].update(es=40.0, ef=64.0, ls=40.0, lf=64.0)
+
+
 def _stage(pert, engine=None, **cfg):
     builder = MagicMock()
     builder.build.return_value = pert
@@ -131,11 +139,16 @@ class TestEarliestStart:
         _validate(result)
 
     def test_cpm_figures_say_they_start_the_job_too_early(self):
-        result = _run(_LowFloatT02(), ea_extra={"detection_timestamp": _at(30.0)})
-        assert result["insertion_point"]["after_task_id"] == "T01"  # ends at 24 h
+        # Found at 30 h, between T01 (ends 24 h) and T02 (starts 40 h): it
+        # follows T01, so the critical path starts it 6 h too early.
+        result = _run(_GapPert(), ea_extra={"detection_timestamp": _at(30.0)})
+        assert result["insertion_point"]["after_task_id"] == "T01"
         notes = " ".join(result["notes"])
         assert "cannot start before 30.0 h" in notes
         assert "understate the impact by up to 6.0 h" in notes
+        fa = result["float_analysis"]
+        assert fa["earliest_start_wait_hours"] == 6.0
+        assert fa["remaining_float_after"] == 94.0 and fa["available_float_before"] == 94.0
 
     def test_no_such_note_with_an_engine(self):
         result = _run(_LowFloatT02(), _FakeEngine(),

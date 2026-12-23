@@ -617,16 +617,18 @@ class TestSampledDistributionIsReported:
         _validate(result)
 
     def test_mean_and_std_without_a_distribution_sample_what_is_reported(self):
-        # Before, the report showed a point at P50 (6 h) while the draws came
-        # from a lognormal fitted to mean 9 / std 3 (mean draw about 9 h).
+        # Mean 9 / std 3 and no percentile above P50: the spread is kept as a
+        # lognormal with that mean and std (not a point at P50), and what is
+        # reported is what is drawn.
         analogs = _dist(p80_hours=None, p90_hours=None, sampling_distribution=None,
                         mean_hours=9.0, std_hours=3.0)
         stage = ScheduleImpactAssessor(ScheduleImpactConfig(baseline_schedule_version=""))
         dist = analogs["duration_distribution"]
         reported = stage._sampled_distribution(dist)
-        assert reported["type"] == "three_point" and reported["mid"] == 6.0
+        assert reported["type"] == "lognormal" and reported["source"].endswith(":mean_std")
         draw = stage._build_duration_sampler(dist, seed=0)
-        assert {draw() for _ in range(50)} == {6.0}
+        draws = np.array([draw() for _ in range(4000)])
+        assert abs(draws.mean() - 9.0) < 0.2 and abs(draws.std() - 3.0) < 0.3
 
     def test_three_scenario_proxy_samples_nothing(self):
         result = _assess(None, monte_carlo_runs=3)

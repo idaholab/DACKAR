@@ -21,7 +21,7 @@ DACKAR's own tests use a fake engine.  Change both repositories together.
 Request::
 
     {
-      "contract_version": "1.1",
+      "contract_version": "1.2",
       "outage_id": "RF-22",
       "schedule_version": "working",
       "emergent_task": {
@@ -105,10 +105,12 @@ Response field                        Type / unit        Meaning
 ``planned_finish_hours`` (required)   float, h, or null  Finish with the job at
                                                          ``planned_duration_hours``.
 ``finish_hours`` (required)           object, h          ``p50``, ``p80``, ``p90`` of the finish with
-                                                         the job, in order. A percentile is null when
-                                                         the incomplete samples reach it (for example
-                                                         P80 when more than 20% could not finish);
-                                                         every higher one is then null too.
+                                                         the job, in order. A percentile is null only
+                                                         when the incomplete samples reach it (for
+                                                         example P80 when more than 20% could not
+                                                         finish); every higher one is then null too.
+                                                         A null percentile with too few incomplete
+                                                         samples to reach it is rejected.
 ``emergent_criticality`` (required)   float, [0, 1]      Fraction of the completed samples in which
                                                          the job is on the plan's resource-
                                                          constrained critical chain.
@@ -119,8 +121,9 @@ Response field                        Type / unit        Meaning
                                                          ``n_samples``].
 ``notes``                             list of str        Copied into Stage E's notes.
 ``contract_version``                  str                Optional: the contract version the engine
-                                                         implements. A different major version is
-                                                         noted, not rejected.
+                                                         implements, as ``"<major>.<minor>"``. A
+                                                         different major version is noted, not
+                                                         rejected; anything else is rejected.
 ====================================  =================  ============================================
 
 Finishes are hours from the outage start.  Engines may add keys.
@@ -140,13 +143,24 @@ resource-constrained schedule without the job::
     {"finish_hours": 319.0,
      "tasks": {"T01": {"start_hours": 0.0, "finish_hours": 12.0}, ...}}
 
-Hours are from the outage start.  Stage E then chooses the insertion point on
-that schedule rather than the critical-path one: the task active when the job
-starts, and "after the planned finish" against ``finish_hours``.  Recorded as
-``insertion_point.schedule_basis = "resource_constrained"``.
+Hours are from the outage start; task ids are strings, the plan's own ids.
+Stage E then chooses the insertion point on that schedule rather than the
+critical-path one: the task active when the job can first start (its actual
+start, otherwise its detection time), and "after the planned finish" against
+``finish_hours``.  Recorded as ``insertion_point.schedule_basis =
+"resource_constrained"``.
+
+The schedule may leave tasks out, for example milestones or tasks the engine
+could not schedule.  Stage E then chooses only among the tasks it lists, and
+never places the job after a task it left out.  When none of its ids match the
+plan's tasks, Stage E uses the critical-path schedule and says so.  A planned
+finish earlier than the critical path is used, with a note.
+
 :func:`validate_planned_schedule` checks the return value; an engine without
 the method, or one that fails or returns something unusable, leaves Stage E on
-the critical-path schedule with a note.
+the critical-path schedule with a note.  If the engine's assessment then fails,
+Stage E chooses the insertion point again on the critical-path schedule, so
+its fallback figures and its placement use the same schedule.
 
 Duration distributions
 ----------------------
@@ -182,6 +196,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import re
 from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 import numpy as np
@@ -209,6 +224,21 @@ RESPONSE_METHODS = ("resource_constrained_monte_carlo", "cpm_monte_carlo", "cpm_
 
 # Tolerance for comparing finishes in hours.
 _HOURS_TOLERANCE = 1e-6
+
+# A contract version: "<major>.<minor>", both non-negative integers.
+_VERSION_RE = re.compile(r"\A\d+\.\d+\Z")
+
+
+def _incomplete_to_reach(level: float, n_samples: int) -> int:
+    """Fewest incomplete samples that can leave the ``level`` quantile unreached.
+
+    Incomplete samples count as never finishing, so they fill the top of the
+    sorted finishes.  The quantile is unreached once they take more than the
+    top ``1 - level`` of the samples; one sample of slack allows for the
+    engine's quantile convention.  Never below 1: with no incomplete sample
+    every quantile is reached.
+    """
+    return max(1, math.floor((1.0 - level) * n_samples + 1e-9))
 
 Z80 = 0.8416212335729143
 """Standard-normal quantile at 0.80 (lognormal fit from P50 and P80)."""
@@ -272,10 +302,14 @@ def validate_planned_schedule(schedule: Mapping[str, Any]) -> JsonDict:
         ``{"finish_hours": float, "tasks": {task_id: (start, finish)}}``
         with floats, for Stage E to use.
 
+    The schedule may omit tasks (see the module docstring); only the tasks
+    it lists are returned.
+
     Raises:
-        ValueError: Not a mapping, no tasks, a start or finish that is
-            missing, not a finite non-negative number, or a finish before its
-            start, or ``finish_hours`` before a task's finish.
+        ValueError: Not a mapping, no tasks, a task id that is not a string,
+            a start or finish that is missing, not a finite non-negative
+            number, or a finish before its start, or ``finish_hours`` before
+            a task's finish.
     """
     if not isinstance(schedule, Mapping):
         raise ValueError(f"planned schedule must be a mapping; got {type(schedule).__name__}")
@@ -286,6 +320,8 @@ def validate_planned_schedule(schedule: Mapping[str, Any]) -> JsonDict:
     finish = float(schedule["finish_hours"])
     out: Dict[str, "tuple[float, float]"] = {}
     for task_id, times in tasks.items():
+        if not isinstance(task_id, str):
+            raise ValueError(f"planned schedule task ids must be strings; got {task_id!r}")
         if not isinstance(times, Mapping):
             raise ValueError(f"planned schedule task {task_id!r} must be a mapping")
         start, end = times.get("start_hours"), times.get("finish_hours")
@@ -296,7 +332,7 @@ def validate_planned_schedule(schedule: Mapping[str, Any]) -> JsonDict:
         if float(end) > finish + _HOURS_TOLERANCE:
             raise ValueError(f"planned schedule {task_id}: finish {end} after the plan's "
                              f"finish_hours {finish}")
-        out[str(task_id)] = (float(start), float(end))
+        out[task_id] = (float(start), float(end))
     return {"finish_hours": finish, "tasks": out}
 
 
@@ -339,9 +375,11 @@ def validate_response(
     Raises:
         ValueError: The response cannot be used: a required field is missing,
             has the wrong type, is not finite or out of range, the finish
-            percentiles are out of order, ``n_incomplete`` exceeds
-            ``n_samples``, ``method`` is not a known value, or ``notes`` is
-            not a list of strings.  Stage E then falls back to its CPM
+            percentiles are out of order, a percentile is null although too
+            few samples were incomplete to reach it, ``n_incomplete`` exceeds
+            ``n_samples``, ``method`` is not a known value, ``notes`` is not
+            a list of strings, or ``contract_version`` is not a
+            ``"<major>.<minor>"`` string.  Stage E then falls back to its CPM
             calculation and says why.
     """
     if not isinstance(response, Mapping):
@@ -387,15 +425,24 @@ def validate_response(
         raise ValueError(f"n_samples must be >= 1; got {n_samples}")
     if not 0 <= n_incomplete <= n_samples:
         raise ValueError(f"n_incomplete must be in [0, n_samples]; got {n_incomplete}")
+    for q, level in (("p50", 0.50), ("p80", 0.80), ("p90", 0.90)):
+        if finish[q] is None and n_incomplete < _incomplete_to_reach(level, n_samples):
+            raise ValueError(
+                f"finish_hours.{q} is null, but only {n_incomplete} of {n_samples} samples "
+                f"were incomplete, too few to reach it"
+            )
     notes = response.get("notes")
     if notes is not None and not (
         isinstance(notes, (list, tuple)) and all(isinstance(n, str) for n in notes)
     ):
         raise ValueError("notes must be a list of strings")
 
-    warnings: List[str] = []
     version = response.get("contract_version")
-    if version is not None and str(version).split(".")[0] != CONTRACT_VERSION.split(".")[0]:
+    if version is not None and not (isinstance(version, str) and _VERSION_RE.match(version)):
+        raise ValueError(f"contract_version must be a '<major>.<minor>' string; got {version!r}")
+
+    warnings: List[str] = []
+    if version is not None and version.split(".")[0] != CONTRACT_VERSION.split(".")[0]:
         warnings.append(
             f"The schedule engine implements contract version {version}; Stage E "
             f"uses {CONTRACT_VERSION}."
@@ -507,8 +554,10 @@ def sampling_distribution_from_analogs(
         empirical_min: Fewest durations for the empirical form.
         three_point_min: Fewest durations for the three-point form.
         source: ``source`` written on the distribution.
-        p50: Reported P50 to use as the three-point's middle value.
-        p90: Reported P90 to use as the three-point's high value.
+        p50: Reported P50 to use as the three-point's middle value; ignored
+            when not a finite positive number.
+        p90: Reported P90 to use as the three-point's high value; ignored
+            when not a finite positive number.
 
     Returns:
         The distribution in the scheduler's JSON form, or None with fewer
@@ -524,8 +573,9 @@ def sampling_distribution_from_analogs(
                 "weights": [round(x / total, 6) for x in w],
                 "source": source, "n_observations": n}
     low = weighted_quantile(vals, w, 0.10)
-    mid = float(p50) if p50 is not None else weighted_quantile(vals, w, 0.50)
-    high = float(p90) if p90 is not None else weighted_quantile(vals, w, 0.90)
+    mid = p50 if _positive_finite(p50) else weighted_quantile(vals, w, 0.50)
+    high = p90 if _positive_finite(p90) else weighted_quantile(vals, w, 0.90)
+    mid, high = float(mid), float(high)
     high = max(high, mid)
     low = max(min(low, mid), 0.0)
     return {"type": "three_point", "low": round(low, 4), "mid": round(mid, 4),
@@ -533,34 +583,60 @@ def sampling_distribution_from_analogs(
             "source": source, "n_observations": n}
 
 
+def _positive_finite(value: Any) -> bool:
+    """True for a finite number above zero (not a bool)."""
+    if value is None or isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return False
+    return math.isfinite(float(value)) and float(value) > 0
+
+
 def sampling_distribution_from_percentiles(
     dist: Mapping[str, Any], *, source: Optional[str] = None,
 ) -> Optional[JsonDict]:
     """Distribution for the scheduler from Stage D's reported percentiles.
 
+    Uses the first spread Stage D reports, so a known spread never becomes a
+    single point:
+
+    1. P80 above P50: a lognormal through P50 and P80;
+    2. P90 above P50: a lognormal through P50 and P90 (``median`` and
+       ``sigma``, ``source`` ending ``:p50_p90``);
+    3. ``mean_hours`` and ``std_hours``: a lognormal with that mean and
+       standard deviation (``source`` ending ``:mean_std``);
+    4. otherwise a point at P50 (a three-point with equal values).
+
     Args:
         dist: Stage D's ``duration_distribution`` (``p50_hours``,
-            ``p80_hours``, ``distribution_type``, ``sample_size``).
+            ``p80_hours``, ``p90_hours``, ``mean_hours``, ``std_hours``,
+            ``distribution_type``, ``sample_size``).
         source: ``source`` written on the distribution; by default
             ``stage_d_percentiles:<distribution_type>``.
 
     Returns:
-        A lognormal through P50 and P80 when P80 > P50, otherwise a point at
-        P50 (a three-point with equal values); None when P50 is unknown,
-        not finite or not positive.
+        The distribution in the scheduler's JSON form; None when P50 is
+        unknown, not finite or not positive.
     """
     p50 = dist.get("p50_hours")
-    if p50 is None or not math.isfinite(float(p50)) or float(p50) <= 0:
+    if not _positive_finite(p50):
         return None
     p50 = float(p50)
-    p80 = dist.get("p80_hours")
+    p80, p90 = dist.get("p80_hours"), dist.get("p90_hours")
+    mean, std = dist.get("mean_hours"), dist.get("std_hours")
+    base = source or f"stage_d_percentiles:{dist.get('distribution_type') or 'unknown'}"
     out: JsonDict
-    if p80 is not None and float(p80) > p50:
-        out = {"type": "lognormal", "p50": p50, "p80": float(p80)}
+    if _positive_finite(p80) and float(p80) > p50:
+        out = {"type": "lognormal", "p50": p50, "p80": float(p80), "source": base}
+    elif _positive_finite(p90) and float(p90) > p50:
+        out = {"type": "lognormal", "median": p50,
+               "sigma": (math.log(float(p90)) - math.log(p50)) / Z90,
+               "source": f"{base}:p50_p90"}
+    elif _positive_finite(mean) and _positive_finite(std):
+        sigma = math.sqrt(math.log(1.0 + (float(std) / float(mean)) ** 2))
+        out = {"type": "lognormal", "median": math.exp(math.log(float(mean)) - sigma ** 2 / 2.0),
+               "sigma": sigma, "source": f"{base}:mean_std"}
     else:
         out = {"type": "three_point", "low": p50, "mid": p50, "high": p50,
-               "probabilities": list(SWANSON_PROBABILITIES)}
-    out["source"] = source or f"stage_d_percentiles:{dist.get('distribution_type') or 'unknown'}"
+               "probabilities": list(SWANSON_PROBABILITIES), "source": base}
     if dist.get("sample_size") is not None:
         out["n_observations"] = int(dist["sample_size"])
     return out
@@ -588,6 +664,9 @@ def sampled_percentiles(sd: Mapping[str, Any]) -> Dict[str, float]:
         vals = list(sd.get("values") or [])
         if not vals:
             raise ValueError("empirical distribution needs at least one value")
+        arr = np.asarray(vals, dtype=float)
+        if not np.all(np.isfinite(arr)) or np.any(arr < 0):
+            raise ValueError("empirical distribution: values must be finite and >= 0")
         _probabilities(sd.get("weights"), len(vals), "empirical distribution")
         return {k: weighted_quantile(vals, sd.get("weights"), q) for k, q in levels}
     if kind == "three_point":

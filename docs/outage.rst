@@ -113,26 +113,41 @@ Options on ``ScheduleImpactConfig``:
   as earlier versions did.  The distribution actually sampled is reported as
   ``duration_estimate.sampling_distribution``.
 
-When the job can start.  Stage E sends the engine
-``insertion.earliest_start_hours``: the job's actual start if work has begun,
-otherwise its detection time, in hours from the outage start (0 when found
-before the outage).  The engine holds the job until then; Stage E's own
-critical-path figures do not, and a note says by how much they may understate
-the impact when the job is found after its predecessor finishes.  A job that
-can only start at or after the planned finish is inserted after the plan's
-last task instead of the task with the most float, and is flagged with
-``insertion_point.starts_after_planned_finish``.  The request also carries
-``contract_version`` (``dackar.outage.schedule_engine.CONTRACT_VERSION``); an
-engine reporting a different major version is noted.
+When the job can start.  The job's earliest start is its actual start if work
+has begun, otherwise its detection time, in hours from the outage start (0
+when found before the outage); it is reported as
+``insertion_point.earliest_start_hours`` and sent to the engine, which holds
+the job until then.  It also places the job: Stage E inserts it after the task
+running at that time, or, with none running, after the last task finished by
+then, instead of after the task with the most float (used only when neither
+time is known).  The proposed start is never before the earliest start.
+Stage E's own critical-path figures still start the job when its predecessor
+finishes: a note says by how much they may understate the impact, and the
+float it reports to Stage F is reduced by that wait
+(``float_analysis.earliest_start_wait_hours``).  A job that can only start at
+or after the planned finish is inserted after the plan's last task and is
+flagged with ``insertion_point.starts_after_planned_finish``.  The request also
+carries ``contract_version`` (``dackar.outage.schedule_engine.CONTRACT_VERSION``,
+``"<major>.<minor>"``); an engine reporting a different major version is
+noted, and a response whose version is not such a string is rejected.  So is
+a response with a null percentile when too few samples were incomplete to
+leave it unreached.
 
 Placing the job on the engine's schedule.  An engine that also implements
 ``planned_schedule(outage_id, schedule_version)`` (contract 1.2) gives the
 plan's own resource-constrained start and finish times.  Stage E then picks
-the task active when the job starts, its proposed start, and "after the
+the task running when the job can start, its proposed start, and "after the
 planned finish" from those times instead of the critical path, and records
 ``insertion_point.schedule_basis = "resource_constrained"`` with
-``insertion_point.planned_finish_hours``.  If the schedule is unavailable or
-fails its check, Stage E stays on the critical path and adds a note.
+``insertion_point.planned_finish_hours``.  The schedule may leave tasks out
+(milestones, unscheduled work): Stage E chooses only among the tasks it
+lists.  A pre-pass insertion point (``schedule_context``) is kept as given, on
+the critical-path schedule; when the engine's schedule would place the job
+after a different task, a note says so.  If the schedule is unavailable, fails
+its check, or matches none of the plan's tasks, Stage E stays on the critical
+path and adds a note; a planned finish before the critical path is used, with
+a note.  If the engine's assessment then fails, Stage E chooses the insertion
+point again on the critical-path schedule, which its fallback figures use.
 
 A plan whose working day is under 24 h gets a note: the critical-path figures
 ignore the shift, so they are on a different time base from a scheduler that
@@ -146,11 +161,14 @@ percentiles of the sampled distribution as
 ``duration_estimate.sampled_percentiles`` and sets
 ``duration_estimate.sampled_percentiles_differ``, with a note, when one is off
 by more than 5% and 0.1 h.  The schedule figures follow the sampled
-distribution.
+distribution.  When Stage D gives no ``sampling_distribution``, the one
+rebuilt from its numbers keeps any spread it reports: a lognormal through P50
+and P80, else through P50 and P90, else with its mean and standard deviation;
+a point at P50 only when there is no spread at all.
 
 Displaced tasks carry a ``criticality_label`` from their float after the
-insertion and a ``discipline`` from their crews; the plan's START and END
-milestones are never listed.
+insertion and a ``discipline`` from their crews; milestones (START, END and
+any other zero-duration task) are never listed.
 
 Testing
 =======

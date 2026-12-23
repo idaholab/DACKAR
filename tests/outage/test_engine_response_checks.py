@@ -101,8 +101,9 @@ class TestUsableButOddResponses:
 class TestUnreachedPercentiles:
 
     def test_unreached_p80_and_p90_are_near_critical(self):
+        # 45 of 200 incomplete: enough to leave the P80 (top 20%) unreached.
         resp = _engine_response(finish_hours={"p50": 300.0, "p80": None, "p90": None},
-                                n_incomplete=30)
+                                n_incomplete=45)
         result = _assess(_FakeEngine(resp))
         fa = result["float_analysis"]
         assert fa["criticality_label"] == "near_critical"
